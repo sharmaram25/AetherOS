@@ -2,19 +2,20 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft, ChevronRight, ChevronUp, Home, Monitor, FileText, Download, Image, Music, Video, Trash2, Star, Search, LayoutGrid,
   List, FolderPlus, Upload, ArrowUpDown, PanelRight, ExternalLink, Pencil, Copy, Scissors, ClipboardPaste, Lock, Info, RotateCcw,
-  NotebookPen, Code2, HardDrive, X, Hash, FilePlus, SquareTerminal, AppWindow, Check,
+  NotebookPen, Code2, HardDrive, X, Hash, FilePlus, SquareTerminal, AppWindow, Check, History, Binary, ChevronDown,
 } from 'lucide-react';
 import type { AppProps } from '../kernel/registry';
-import { useVfs, vfs, type FsNode } from '../kernel/vfs';
+import { useVfs, vfs, type FsNode, type BlobInspection } from '../kernel/vfs';
+import { downloadBlob } from '../lib/download';
 import { wm } from '../kernel/windows';
 import { dialog } from '../kernel/dialog';
-import { toast, notify } from '../kernel/notify';
+import { toast, notify, toastUndo } from '../kernel/notify';
 import { openPath, importHostFiles, exportToHost, pickHostFiles, appForPath } from '../kernel/launcher';
 import { sealWithPassword, sha256 } from '../kernel/crypto';
 import { useSettings } from '../kernel/settings';
 import { HOME, TRASH, dirname, join, prettyPath, validName, isInside, basename } from '../lib/path';
 import { formatBytes, kindOf, isTextMime } from '../lib/mime';
-import { formatDate } from '../lib/format';
+import { formatDate, timeAgo } from '../lib/format';
 import { FileIcon } from '../shell/FileIcon';
 import { DRAG_MIME } from '../shell/Dock';
 import { Button, IconButton, Input, SidebarItem, SectionLabel, Empty, cx, openMenu, openMenuAt, useObjectUrl, type MenuItem, Segmented } from '../ui';
@@ -148,9 +149,9 @@ export default function Files({ win }: AppProps) {
       if (!ok) return;
       await vfs.deletePermanent(paths);
     } else {
-      await vfs.trash(paths);
+      const moved = await vfs.trash(paths);
       if (useSettings.getState().sounds) sound('trash');
-      toast(`Moved ${paths.length} item${paths.length > 1 ? 's' : ''} to Trash`, 'info');
+      toastUndo(`Moved ${moved.length} item${moved.length > 1 ? 's' : ''} to Trash`, async () => { for (const p of moved) await vfs.restore(p); });
     }
     setSelected([]);
   };
@@ -528,9 +529,132 @@ function PreviewPane({ nodes, dir, onClose }: { nodes: FsNode[]; dir?: FsNode; o
               <Button size="sm" icon={Download} onClick={() => void exportToHost(target.path)}>Export</Button>
             </div>
           )}
+          {target.kind === 'file' && <VersionHistory node={target} />}
+          {target.kind === 'file' && <StorageInspector node={target} />}
         </div>
       ) : null}
       {nodes.length === 0 && !target && <div className="p-6 text-center text-[12px] text-faint"><Check size={16} className="mx-auto mb-2" />Select an item to see details</div>}
+    </div>
+  );
+}
+
+/* ---------- Version history ---------- */
+function VersionHistory({ node }: { node: FsNode }) {
+  const versions = node.versions ?? [];
+  const [open, setOpen] = useState(false);
+  const [peek, setPeek] = useState<{ blob: string; text: string | null } | null>(null);
+  const textual = isTextMime(node.mime);
+
+  if (!versions.length) {
+    return (
+      <div className="rounded-xl border border-line p-3 text-[11.5px] text-muted flex gap-2">
+        <History size={14} className="shrink-0 mt-0.5 text-faint" />
+        <span>No earlier versions yet. Each time you start a new round of edits, the previous content is kept as an encrypted snapshot.</span>
+      </div>
+    );
+  }
+
+  const show = async (blob: string) => {
+    if (peek?.blob === blob) { setPeek(null); return; }
+    setPeek({ blob, text: null });
+    if (!textual) return;
+    const bytes = await vfs.readVersion(node.path, blob);
+    setPeek({ blob, text: new TextDecoder().decode(bytes.subarray(0, 1500)) });
+  };
+
+  const restore = async (blob: string, when: number) => {
+    await vfs.restoreVersion(node.path, blob);
+    toastUndo(`Restored version from ${formatDate(when)}`, async () => {
+      const latest = vfs.versions(node.path)[0];
+      if (latest) await vfs.restoreVersion(node.path, latest.blob);
+    });
+  };
+
+  const exportVersion = async (blob: string, when: number) => {
+    const bytes = await vfs.readVersion(node.path, blob);
+    const stamp = new Date(when).toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    const dot = node.name.lastIndexOf('.');
+    const name = dot > 0 ? `${node.name.slice(0, dot)} (${stamp})${node.name.slice(dot)}` : `${node.name} (${stamp})`;
+    downloadBlob(new Blob([bytes as BlobPart], { type: node.mime }), name);
+  };
+
+  return (
+    <div className="rounded-xl border border-line overflow-hidden">
+      <button onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-3 h-9 text-[12px] font-medium hover:bg-hover">
+        <History size={14} className="text-accent" /> Version history
+        <span className="text-faint font-normal">· {versions.length}</span>
+        <span className="flex-1" />
+        <ChevronDown size={13} className={cx('text-faint transition-transform', open && 'rotate-180')} />
+      </button>
+      {open && (
+        <div className="border-t border-line max-h-[280px] overflow-y-auto">
+          {versions.map((v) => (
+            <div key={v.blob} className="border-b border-line last:border-0">
+              <div className="flex items-center gap-2 px-3 py-2 text-[11.5px]">
+                <button onClick={() => show(v.blob)} className="flex-1 min-w-0 text-left">
+                  <div className="font-medium truncate">{formatDate(v.modified)}</div>
+                  <div className="text-faint">{formatBytes(v.size)} · replaced {timeAgo(v.at)}</div>
+                </button>
+                <IconButton icon={Download} size={12} className="w-6 h-6" label="Export this version" onClick={() => void exportVersion(v.blob, v.modified)} />
+                <Button size="sm" className="h-6 px-2 text-[11px]" onClick={() => void restore(v.blob, v.modified)}>Restore</Button>
+              </div>
+              {peek?.blob === v.blob && textual && (
+                <pre className="mx-3 mb-2 p-2 rounded-lg bg-hover border border-line text-[10px] font-mono text-muted max-h-[140px] overflow-auto whitespace-pre-wrap break-all selectable">{peek.text ?? 'Decrypting…'}</pre>
+              )}
+            </div>
+          ))}
+          <button onClick={() => vfs.clearVersions(node.path)} className="w-full h-8 text-[11px] text-faint hover:text-danger hover:bg-hover">Delete history for this file</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- Storage inspector: show the exact encrypted record ---------- */
+function StorageInspector({ node }: { node: FsNode }) {
+  const [info, setInfo] = useState<BlobInspection | null>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void vfs.inspect(node.path).then((i) => { if (alive) setInfo(i); });
+    return () => { alive = false; };
+  }, [open, node.path, node.blob]);
+
+  const Field = ({ k, v, mono = true, tone }: { k: string; v: string; mono?: boolean; tone?: string }) => (
+    <div className="flex gap-2"><span className="w-[58px] shrink-0 text-faint">{k}</span><span className={cx('break-all selectable', mono && 'font-mono', tone)}>{v}</span></div>
+  );
+
+  return (
+    <div className="rounded-xl border border-line overflow-hidden">
+      <button onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-3 h-9 text-[12px] font-medium hover:bg-hover">
+        <Binary size={14} className="text-success" /> How it's stored
+        <span className="flex-1" />
+        <ChevronDown size={13} className={cx('text-faint transition-transform', open && 'rotate-180')} />
+      </button>
+      {open && (
+        <div className="border-t border-line p-3 space-y-1.5 text-[10.5px]">
+          {!info ? <div className="text-faint">Reading raw record…</div> : (
+            <>
+              <Field k="Key" v={info.storageKey} />
+              <Field k="Cipher" v={info.iv ? 'AES-256-GCM' : 'none (guest, RAM only)'} mono={false} />
+              {info.iv && <Field k="IV" v={info.iv.match(/.{2}/g)!.join(' ')} tone="text-sky-400" />}
+              {info.iv && <Field k="AAD" v={info.aad} />}
+              <Field k="Bytes" v={`${formatBytes(info.plaintextBytes)} → ${formatBytes(info.ciphertextBytes)} (+${info.overhead} B: IV + tag)`} mono={false} />
+              <div className="rounded-lg bg-black/80 p-2 font-mono text-[10px] leading-relaxed break-all text-emerald-300/90 selectable">
+                <span className="text-sky-400">{info.iv}</span>
+                {info.head}
+                <span className="text-white/40">…</span>
+                <span className="text-amber-300">{info.tag}</span>
+              </div>
+              <div className="text-faint leading-relaxed">
+                <span className="text-sky-400">IV</span> · <span className="text-emerald-300/90">ciphertext</span> · <span className="text-amber-300">GCM auth tag</span>.
+                The file name lives only in the encrypted index. The AAD ties this record to its storage slot, so if it's swapped, replayed or changed by a single bit it won't decrypt.
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

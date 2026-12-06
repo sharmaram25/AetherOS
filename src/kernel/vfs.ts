@@ -4,12 +4,34 @@
  * - The directory index lives in memory while unlocked and is persisted as a single encrypted record.
  * - File contents are stored as individually encrypted blobs keyed by a random id, so renames and
  *   moves never re-encrypt content, and nothing about a file's name leaks from its storage key.
+ *
+ * Consistency model (crash-safe, single writer):
+ * - Blobs are copy-on-write: every write goes to a fresh blob id, and the index is switched over
+ *   to it atomically. A crash at any point leaves the on-disk index pointing at complete data.
+ * - Blobs that are no longer referenced are deleted only *after* an index that no longer
+ *   references them has been durably written. Anything left behind by a crash is collected on
+ *   the next mount.
+ * - Index saves are serialized and coalesced: there is never more than one in flight, and the
+ *   newest in-memory state always wins.
+ * - All mutations apply to the *current* state after their awaits, so concurrent writers never
+ *   overwrite each other's changes.
+ * - Copy-on-write makes version history nearly free: superseded blobs of files in your home
+ *   folder are kept as snapshots (at most one per editing burst) instead of being discarded.
  */
 import { create } from 'zustand';
 import { randomId, utf8, fromUtf8 } from './crypto';
 import type { Backend, StoredIndex } from './vault';
 import { basename, dirname, extname, isInside, join, normalize, stem, TRASH, HOME, APPDATA } from '../lib/path';
 import { mimeOf, isTextMime } from '../lib/mime';
+
+export interface FsVersion {
+  blob: string;
+  size: number;
+  /** When this content was originally written. */
+  modified: number;
+  /** When it was superseded by newer content. */
+  at: number;
+}
 
 export interface FsNode {
   path: string;
@@ -23,6 +45,8 @@ export interface FsNode {
   trashedFrom?: string;
   trashedAt?: number;
   starred?: boolean;
+  /** Earlier contents, newest first. Only kept for files inside the home folder. */
+  versions?: FsVersion[];
 }
 
 interface VfsState {
@@ -30,15 +54,25 @@ interface VfsState {
   ready: boolean;
   backend: Backend | null;
   rev: number;
+  /** Set when the last index save failed (e.g. storage quota exceeded); cleared on success. */
+  saveError: string | null;
+  /** Wall-clock time of the last durable index commit. */
+  lastSaved: number;
 }
 
-export const useVfs = create<VfsState>(() => ({ nodes: {}, ready: false, backend: null, rev: 0 }));
+export const useVfs = create<VfsState>(() => ({ nodes: {}, ready: false, backend: null, rev: 0, saveError: null, lastSaved: 0 }));
 
+/* ---------- Version history policy ---------- */
+/** Edits closer together than this are one "burst" and produce a single snapshot. */
+export const VERSION_INTERVAL = 5 * 60_000;
+export const MAX_VERSIONS = 20;
+const MAX_VERSION_FILE = 2 * 1024 * 1024;
+const MAX_VERSION_BYTES = 16 * 1024 * 1024;
+
+/* ---------- Decrypted blob cache (RAM only, dropped on lock) ---------- */
 const cache = new Map<string, Uint8Array>();
 let cacheBytes = 0;
 const CACHE_LIMIT = 64 * 1024 * 1024;
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingSave: Promise<void> | null = null;
 
 function cachePut(id: string, data: Uint8Array) {
   if (data.byteLength > CACHE_LIMIT / 4) return;
@@ -52,6 +86,19 @@ function cachePut(id: string, data: Uint8Array) {
     cache.delete(first);
   }
 }
+function cacheDrop(id: string) {
+  const prev = cache.get(id);
+  if (prev) { cacheBytes -= prev.byteLength; cache.delete(id); }
+}
+
+/* ---------- Persistence ---------- */
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let saveLoop: Promise<void> | null = null;
+let dirty = false;
+/** Blob ids unreferenced by the in-memory index, awaiting a durable index commit before deletion. */
+const doomed = new Set<string>();
+/** Blob ids written to storage but not yet linked into the index (protects them from GC). */
+const inflight = new Set<string>();
 
 const get = () => useVfs.getState();
 
@@ -65,12 +112,48 @@ function scheduleSave() {
   saveTimer = setTimeout(() => { saveTimer = null; void persist(); }, 250);
 }
 
-async function persist() {
-  const { backend, nodes } = get();
-  if (!backend) return;
-  const index: StoredIndex = { v: 2, nodes: nodes as unknown as Record<string, unknown> };
-  pendingSave = backend.saveIndex(index).catch((e) => console.error('[vfs] save failed', e));
-  await pendingSave;
+function discard(...ids: (string | undefined)[]) {
+  for (const id of ids) if (id) { doomed.add(id); cacheDrop(id); }
+}
+
+/**
+ * Durably write the current index, then delete blobs it made unreachable. Serialized: if a save
+ * is already running, the loop simply runs once more with the newest state when it finishes.
+ */
+function persist(): Promise<void> {
+  dirty = true;
+  if (saveLoop) return saveLoop;
+  saveLoop = (async () => {
+    try {
+      while (dirty) {
+        dirty = false;
+        const { backend, nodes } = get();
+        if (!backend) break;
+        // Snapshot synchronously with `nodes`: every id in `doomed` is unreferenced by this state.
+        const reclaim = [...doomed];
+        await backend.saveIndex({ v: 2, nodes: nodes as unknown as Record<string, unknown> });
+        if (get().backend !== backend) break;
+        useVfs.setState({ saveError: null, lastSaved: Date.now() });
+        if (reclaim.length) {
+          reclaim.forEach((id) => doomed.delete(id));
+          await backend.delBlobs(reclaim).catch((e) => {
+            reclaim.forEach((id) => doomed.add(id));
+            console.warn('[vfs] blob reclaim deferred', e);
+          });
+        }
+      }
+    } catch (e) {
+      console.error('[vfs] save failed', e);
+      const name = (e as DOMException)?.name;
+      useVfs.setState({ saveError: name === 'QuotaExceededError' ? 'Storage is full' : (e as Error)?.message || 'Save failed' });
+      dirty = true;
+      // Retry with backoff so a transient failure doesn't silently lose the index.
+      if (get().backend) setTimeout(() => { if (dirty && !saveLoop) void persist(); }, 3000);
+    } finally {
+      saveLoop = null;
+    }
+  })();
+  return saveLoop;
 }
 
 function now() { return Date.now(); }
@@ -96,25 +179,97 @@ function descendants(nodes: Record<string, FsNode>, path: string) {
   return Object.keys(nodes).filter((p) => isInside(p, path));
 }
 
+function blobsOf(n: FsNode | undefined): string[] {
+  if (!n) return [];
+  const out = n.blob ? [n.blob] : [];
+  n.versions?.forEach((v) => out.push(v.blob));
+  return out;
+}
+
+function versioned(path: string) {
+  return isInside(path, HOME) && !isInside(path, TRASH);
+}
+
+/**
+ * Decide what happens to a file's previous blob when it is overwritten at time `t`:
+ * keep it as a snapshot (start of a new editing burst) or discard it.
+ */
+function supersede(prev: FsNode, t: number): FsVersion[] | undefined {
+  const versions = prev.versions ?? [];
+  if (!prev.blob) return prev.versions;
+  const keep = versioned(prev.path) && prev.size > 0 && prev.size <= MAX_VERSION_FILE
+    && (!versions.length || t - versions[0].at >= VERSION_INTERVAL);
+  if (!keep) { discard(prev.blob); return prev.versions; }
+  const next = [{ blob: prev.blob, size: prev.size, modified: prev.modified, at: t }, ...versions];
+  let total = 0;
+  const kept: FsVersion[] = [];
+  for (const v of next) {
+    total += v.size;
+    if (kept.length < MAX_VERSIONS && total <= MAX_VERSION_BYTES) kept.push(v);
+    else discard(v.blob);
+  }
+  return kept;
+}
+
+export interface FsckReport {
+  files: number;
+  blobs: number;
+  bytes: number;
+  ok: number;
+  corrupt: string[];
+  missing: string[];
+  orphans: number;
+  reclaimed: number;
+  ms: number;
+}
+
+export interface BlobInspection {
+  id: string;
+  storageKey: string;
+  aad: string;
+  ciphertextBytes: number;
+  plaintextBytes: number;
+  overhead: number;
+  iv: string;
+  tag: string;
+  head: string;
+}
+
 export const vfs = {
   async mount(backend: Backend, seed?: () => Promise<void>) {
     cache.clear();
     cacheBytes = 0;
+    doomed.clear();
+    inflight.clear();
     const idx = await backend.loadIndex();
-    useVfs.setState({ backend, nodes: (idx?.nodes as Record<string, FsNode>) ?? {}, ready: false });
+    useVfs.setState({ backend, nodes: (idx?.nodes as Record<string, FsNode>) ?? {}, ready: false, saveError: null });
     const nodes = { ...get().nodes };
     for (const p of ['/', HOME, TRASH, '/System', APPDATA, '/Applications']) if (!nodes[p]) nodes[p] = dirNode(p);
     useVfs.setState({ nodes });
     if (!idx && seed) await seed();
     await persist();
     useVfs.setState({ ready: true });
+    // Reclaim blobs orphaned by an interrupted session, off the critical path.
+    if (idx) setTimeout(() => { void vfs.collectGarbage().catch((e) => console.warn('[vfs] gc', e)); }, 1500);
   },
 
   async unmount() {
     await vfs.flush();
+    vfs.detach();
+  },
+
+  /**
+   * Drop the backend *without* writing anything. Used when another tab has taken over the
+   * vault: our in-memory state is stale and must never be persisted over theirs.
+   */
+  detach() {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    dirty = false;
     cache.clear();
     cacheBytes = 0;
-    useVfs.setState({ nodes: {}, ready: false, backend: null });
+    doomed.clear();
+    inflight.clear();
+    useVfs.setState({ nodes: {}, ready: false, backend: null, saveError: null });
   },
 
   async flush() {
@@ -123,8 +278,11 @@ export const vfs = {
       saveTimer = null;
       await persist();
     }
-    if (pendingSave) await pendingSave;
+    while (saveLoop) await saveLoop;
   },
+
+  /** True while there are index changes not yet durably written. */
+  pending: () => !!saveTimer || !!saveLoop,
 
   stat: (path: string): FsNode | undefined => get().nodes[normalize(path)],
   exists: (path: string) => !!get().nodes[normalize(path)],
@@ -186,19 +344,33 @@ export const vfs = {
     const p = normalize(path);
     const backend = get().backend;
     if (!backend) throw new FsError('File system is locked');
+    if (get().nodes[p]?.kind === 'dir') throw new FsError(`${p} is a directory`);
+    // Copy-on-write: new content always goes to a fresh blob; the old one is retired only after
+    // the index stops referencing it durably.
+    const id = randomId(20);
+    inflight.add(id);
+    try {
+      await backend.putBlob(id, data);
+    } catch (e) {
+      inflight.delete(id);
+      throw e;
+    }
+    inflight.delete(id);
+    if (get().backend !== backend) throw new FsError('File system was locked during the write');
+    // Commit against the *current* state — other writes may have landed while we awaited.
     const nodes = { ...get().nodes };
     const existing = nodes[p];
-    if (existing?.kind === 'dir') throw new FsError(`${p} is a directory`);
+    if (existing?.kind === 'dir') { discard(id); scheduleSave(); throw new FsError(`${p} is a directory`); }
     ensureParents(nodes, p);
-    const id = existing?.blob ?? randomId(20);
-    await backend.putBlob(id, data);
     cachePut(id, data);
     const t = now();
     const node: FsNode = {
       ...(existing ?? {}),
       path: p, name: basename(p), kind: 'file', mime: mime || existing?.mime || mimeOf(p),
       size: data.byteLength, blob: id, created: existing?.created ?? t, modified: t,
+      versions: existing ? supersede(existing, t) : undefined,
     };
+    if (!node.versions?.length) delete node.versions;
     nodes[p] = node;
     const parent = nodes[dirname(p)];
     if (parent) nodes[dirname(p)] = { ...parent, modified: t };
@@ -283,7 +455,9 @@ export const vfs = {
     return to;
   },
 
-  async trash(paths: string[]) {
+  /** Move items to the Trash. Returns their new paths (for undo). */
+  async trash(paths: string[]): Promise<string[]> {
+    const moved: string[] = [];
     for (const raw of paths) {
       const p = normalize(raw);
       const node = vfs.stat(p);
@@ -294,7 +468,9 @@ export const vfs = {
       const nodes = { ...get().nodes };
       nodes[dest] = { ...nodes[dest], trashedFrom: p, trashedAt: now() };
       setNodes(nodes);
+      moved.push(dest);
     }
+    return moved;
   },
 
   async restore(trashPath: string) {
@@ -312,18 +488,16 @@ export const vfs = {
 
   async deletePermanent(paths: string[]) {
     const nodes = { ...get().nodes };
-    const blobs: string[] = [];
     for (const raw of paths) {
       const p = normalize(raw);
       if (!nodes[p] || p === '/') continue;
       for (const q of [p, ...descendants(nodes, p)]) {
-        const b = nodes[q]?.blob;
-        if (b) { blobs.push(b); cache.delete(b); }
+        discard(...blobsOf(nodes[q]));
         delete nodes[q];
       }
     }
+    // Blobs are reclaimed by the save loop once this index is durable.
     setNodes(nodes);
-    await get().backend?.delBlobs(blobs);
   },
 
   async emptyTrash() {
@@ -371,7 +545,7 @@ export const vfs = {
   },
 
   usage() {
-    let files = 0, dirs = 0, bytes = 0;
+    let files = 0, dirs = 0, bytes = 0, versions = 0, versionBytes = 0;
     const byKind: Record<string, number> = {};
     for (const n of Object.values(get().nodes)) {
       if (n.kind === 'dir') { dirs++; continue; }
@@ -379,8 +553,128 @@ export const vfs = {
       bytes += n.size;
       const k = (n.mime || 'other').split('/')[0];
       byKind[k] = (byKind[k] ?? 0) + n.size;
+      for (const v of n.versions ?? []) { versions++; versionBytes += v.size; }
     }
-    return { files, dirs, bytes, byKind };
+    return { files, dirs, bytes, byKind, versions, versionBytes };
+  },
+
+  /* ---------- Version history ---------- */
+
+  versions(path: string): FsVersion[] {
+    return vfs.stat(path)?.versions ?? [];
+  },
+
+  async readVersion(path: string, blob: string): Promise<Uint8Array> {
+    const v = vfs.versions(path).find((x) => x.blob === blob);
+    if (!v) throw new FsError('That version no longer exists');
+    const hit = cache.get(blob);
+    if (hit) return hit;
+    const backend = get().backend;
+    if (!backend) throw new FsError('File system is locked');
+    const data = await backend.getBlob(blob);
+    if (!data) throw new FsError('Version data is missing');
+    return data;
+  },
+
+  /**
+   * Make an earlier version current. The content being replaced is snapshotted first, so a
+   * restore can itself be undone from the same history.
+   */
+  async restoreVersion(path: string, blob: string) {
+    const bytes = await vfs.readVersion(path, blob);
+    const p = normalize(path);
+    const nodes = { ...get().nodes };
+    const n = nodes[p];
+    if (!n) throw new FsError(`No such file: ${p}`);
+    const t = now();
+    const others = (n.versions ?? []).filter((v) => v.blob !== blob);
+    const current: FsVersion[] = n.blob ? [{ blob: n.blob, size: n.size, modified: n.modified, at: t }] : [];
+    // Re-point the file at the restored blob; no re-encryption is needed.
+    nodes[p] = { ...n, blob, size: bytes.byteLength, modified: t, versions: [...current, ...others].slice(0, MAX_VERSIONS) };
+    (n.versions ?? []).slice(MAX_VERSIONS - current.length).forEach((v) => { if (v.blob !== blob) discard(v.blob); });
+    cachePut(blob, bytes);
+    setNodes(nodes);
+  },
+
+  clearVersions(path: string) {
+    const p = normalize(path);
+    const nodes = { ...get().nodes };
+    const n = nodes[p];
+    if (!n?.versions?.length) return;
+    discard(...n.versions.map((v) => v.blob));
+    const { versions: _v, ...rest } = n;
+    nodes[p] = rest;
+    setNodes(nodes);
+  },
+
+  /* ---------- Integrity ---------- */
+
+  /** Delete stored blobs that no index entry references (left behind by crashes). */
+  async collectGarbage(): Promise<number> {
+    const backend = get().backend;
+    if (!backend) return 0;
+    await vfs.flush();
+    const stored = await backend.listBlobIds();
+    if (get().backend !== backend) return 0;
+    // Computed synchronously after the await, so writes that landed meanwhile are included.
+    const live = new Set<string>([...inflight, ...doomed]);
+    for (const n of Object.values(get().nodes)) blobsOf(n).forEach((b) => live.add(b));
+    const orphans = stored.filter((id) => !live.has(id));
+    if (orphans.length) await backend.delBlobs(orphans);
+    return orphans.length;
+  },
+
+  /**
+   * Full integrity scan: authenticate every blob the index references (GCM tag check), find
+   * missing data, and reclaim orphans. Reads ciphertext directly; nothing is cached.
+   */
+  async fsck(onProgress?: (done: number, total: number) => void): Promise<FsckReport> {
+    const backend = get().backend;
+    if (!backend) throw new FsError('File system is locked');
+    const t0 = performance.now();
+    const refs: { path: string; blob: string; size: number }[] = [];
+    let files = 0;
+    for (const n of Object.values(get().nodes)) {
+      if (n.kind !== 'file') continue;
+      files++;
+      if (n.blob) refs.push({ path: n.path, blob: n.blob, size: n.size });
+      n.versions?.forEach((v) => refs.push({ path: `${n.path} (version)`, blob: v.blob, size: v.size }));
+    }
+    const report: FsckReport = { files, blobs: refs.length, bytes: 0, ok: 0, corrupt: [], missing: [], orphans: 0, reclaimed: 0, ms: 0 };
+    for (let i = 0; i < refs.length; i++) {
+      const r = refs[i];
+      const status = await backend.verifyBlob(r.blob);
+      if (status === 'ok') { report.ok++; report.bytes += r.size; }
+      else if (status === 'missing') report.missing.push(r.path);
+      else report.corrupt.push(r.path);
+      if (onProgress && (i % 8 === 0 || i === refs.length - 1)) onProgress(i + 1, refs.length);
+    }
+    report.reclaimed = await vfs.collectGarbage();
+    report.orphans = report.reclaimed;
+    report.ms = performance.now() - t0;
+    return report;
+  },
+
+  /** Show exactly how a file is stored: storage key, AAD, IV, GCM tag and ciphertext head. */
+  async inspect(path: string): Promise<BlobInspection | null> {
+    const n = vfs.stat(path);
+    const backend = get().backend;
+    if (!n?.blob || !backend) return null;
+    const raw = await backend.rawBlob(n.blob);
+    if (!raw) return null;
+    const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    const encrypted = backend.kind === 'encrypted';
+    return {
+      id: n.blob,
+      storageKey: `blob:${n.blob}`,
+      aad: encrypted ? `blob:${n.blob}` : '— (guest session: RAM only, not encrypted)',
+      ciphertextBytes: raw.byteLength,
+      plaintextBytes: n.size,
+      overhead: raw.byteLength - n.size,
+      iv: encrypted ? hex(raw.subarray(0, 12)) : '',
+      tag: encrypted ? hex(raw.subarray(raw.byteLength - 16)) : '',
+      head: hex(raw.subarray(encrypted ? 12 : 0, Math.min(raw.byteLength - (encrypted ? 16 : 0), (encrypted ? 12 : 0) + 96))),
+    };
   },
 
   /** Raw export of everything (used for encrypted backups). */
@@ -394,17 +688,45 @@ export const vfs = {
   },
 
   async importAll(data: { nodes: Record<string, FsNode>; blobs: Record<string, Uint8Array> }, mode: 'merge' | 'replace') {
-    if (mode === 'replace') {
-      const all = Object.keys(get().nodes).filter((p) => p !== '/');
-      await vfs.deletePermanent(all.filter((p) => dirname(p) === '/'));
-    }
+    if (mode === 'replace') await vfs.clearForImport();
     const sorted = Object.values(data.nodes).sort((a, b) => a.path.length - b.path.length);
-    for (const n of sorted) {
-      if (n.path === '/') continue;
-      if (n.kind === 'dir') { await vfs.mkdir(n.path); continue; }
-      const dest = mode === 'merge' && vfs.exists(n.path) ? vfs.uniquePath(dirname(n.path), n.name) : n.path;
-      await vfs.writeBytes(dest, n.blob ? data.blobs[n.blob] ?? new Uint8Array() : new Uint8Array(), n.mime);
-    }
+    for (const n of sorted) await vfs.importEntry(n, n.blob ? data.blobs[n.blob] ?? null : null, mode);
+    vfs.ensureRoots();
+  },
+
+  /** Remove everything (used before a "replace" restore). Blobs are reclaimed after the next commit. */
+  async clearForImport() {
+    const all = Object.keys(get().nodes).filter((p) => p !== '/');
+    await vfs.deletePermanent(all.filter((p) => dirname(p) === '/'));
+  },
+
+  /** Import one node from a backup, preserving its timestamps and flags. */
+  async importEntry(n: FsNode, bytes: Uint8Array | null, mode: 'merge' | 'replace') {
+    if (!n?.path || n.path === '/') return;
+    const path = normalize(n.path);
+    if (n.kind === 'dir') { await vfs.mkdir(path); return; }
+    const dest = mode === 'merge' && vfs.exists(path) ? vfs.uniquePath(dirname(path), basename(path)) : path;
+    await vfs.writeBytes(dest, bytes ?? new Uint8Array(), n.mime);
+    const nodes = { ...get().nodes };
+    const cur = nodes[dest];
+    if (!cur) return;
+    nodes[dest] = {
+      ...cur,
+      created: typeof n.created === 'number' ? n.created : cur.created,
+      modified: typeof n.modified === 'number' ? n.modified : cur.modified,
+      ...(n.starred ? { starred: true } : {}),
+      ...(n.trashedFrom ? { trashedFrom: n.trashedFrom, trashedAt: n.trashedAt } : {}),
+    };
+    setNodes(nodes);
+  },
+
+  ensureRoots() {
+    const nodes = get().nodes;
+    const missing = ['/', HOME, TRASH, '/System', APPDATA, '/Applications'].filter((p) => !nodes[p]);
+    if (!missing.length) return;
+    const next = { ...nodes };
+    for (const p of missing) next[p] = dirNode(p);
+    setNodes(next);
   },
 };
 

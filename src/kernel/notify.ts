@@ -42,6 +42,11 @@ export function toast(title: string, tone: Note['tone'] = 'info', body?: string)
   return notify({ title, body, tone, transient: true });
 }
 
+/** Transient confirmation with a one-tap Undo. */
+export function toastUndo(title: string, undo: () => void | Promise<void>) {
+  return notify({ title, tone: 'info', transient: true, actions: [{ label: 'Undo', run: () => { void undo(); } }] });
+}
+
 export function dismissToast(id: string) {
   useNotify.setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ShieldCheck, Gauge, KeyRound, Activity, Globe, Lock, Check, AlertTriangle, Camera, Mic, Trash2, Fingerprint, Eye, Database, Timer, Clipboard, Link2, Image as ImageIcon, X, RefreshCw,
+  ShieldCheck, Gauge, KeyRound, Activity, Globe, Lock, Check, AlertTriangle, Camera, Mic, Trash2, Fingerprint, Eye, Database, Timer, Clipboard, Link2, Image as ImageIcon, X, RefreshCw, Cpu, ScanLine, ArrowDownToLine, ArrowUpFromLine,
 } from 'lucide-react';
 import type { AppProps } from '../kernel/registry';
 import { getApp } from '../kernel/registry';
@@ -11,19 +11,21 @@ import { useSensors, useNetwork, PERM_LABEL, setGrant, clearAccessLog, type Perm
 import { db } from '../kernel/db';
 import { toHex } from '../kernel/crypto';
 import { readHeader, type VaultHeader } from '../kernel/vault';
-import { vfs, useVfs } from '../kernel/vfs';
+import { vfs, useVfs, type FsckReport } from '../kernel/vfs';
+import { useCryptoLog, type CryptoEvent } from '../kernel/cryptolog';
 import { wm } from '../kernel/windows';
 import { formatBytes } from '../lib/mime';
 import { timeAgo } from '../lib/format';
 import { AppGlyph, Badge, Button, Card, Empty, Segmented, cx } from '../ui';
 
-type Tab = 'overview' | 'permissions' | 'activity' | 'network' | 'encryption';
+type Tab = 'overview' | 'monitor' | 'permissions' | 'activity' | 'network' | 'encryption';
 
 export default function Shield({ win }: AppProps) {
   const [tab, setTab] = useState<Tab>((win.data?.tab as Tab) ?? 'overview');
   useEffect(() => { if (win.data?.tab) setTab(win.data.tab); }, [win.data?._n]); // eslint-disable-line react-hooks/exhaustive-deps
   const tabs: { id: Tab; label: string; icon: typeof Gauge }[] = [
     { id: 'overview', label: 'Overview', icon: Gauge },
+    { id: 'monitor', label: 'Crypto monitor', icon: Cpu },
     { id: 'permissions', label: 'Permissions', icon: KeyRound },
     { id: 'activity', label: 'Activity', icon: Activity },
     { id: 'network', label: 'Network', icon: Globe },
@@ -47,6 +49,7 @@ export default function Shield({ win }: AppProps) {
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-[720px] mx-auto p-7">
           {tab === 'overview' && <Overview go={setTab} />}
+          {tab === 'monitor' && <CryptoMonitor />}
           {tab === 'permissions' && <Permissions />}
           {tab === 'activity' && <ActivityTab />}
           {tab === 'network' && <Network />}
@@ -309,10 +312,132 @@ function Encryption() {
           ) : <div className="text-[12px] text-faint">Loading…</div>}
         </Card>
       )}
+      {mode !== 'guest' && <IntegrityScan />}
       <Card className="p-4 flex gap-3">
         <AlertTriangle size={17} className="text-warn shrink-0 mt-0.5" />
         <div className="text-[12.5px] text-muted leading-relaxed"><b className="text-fg">Threat model.</b> Encryption protects your data at rest — against someone copying your browser profile, a stolen disk, or other software reading storage. While AetherOS is unlocked, data is decrypted in this tab's memory; lock it when you step away. A compromised browser or OS can't be defended against by any web app.</div>
       </Card>
     </div>
+  );
+}
+
+/* ---------- Crypto monitor ---------- */
+const OP_STYLE: Record<CryptoEvent['op'], { label: string; cls: string }> = {
+  seal: { label: 'SEAL', cls: 'bg-emerald-500/15 text-emerald-400' },
+  open: { label: 'OPEN', cls: 'bg-sky-500/15 text-sky-400' },
+  derive: { label: 'KDF', cls: 'bg-violet-500/15 text-violet-400' },
+  fail: { label: 'REJECT', cls: 'bg-red-500/15 text-red-400' },
+};
+
+function describe(e: CryptoEvent) {
+  if (e.op === 'derive') return 'Derived a 256-bit key from your passphrase';
+  if (e.label === 'fs:index') return 'Directory index (all names & folders)';
+  if (e.label === 'vault:dek') return e.op === 'fail' ? 'Wrong passphrase: data key would not unwrap' : 'Data key unwrapped';
+  if (e.label.startsWith('blob:')) return 'File content';
+  if (e.label.startsWith('aether-backup')) return 'Backup frame';
+  return e.label === 'unbound' ? 'Sealed file / one-off' : e.label;
+}
+
+function CryptoMonitor() {
+  const { totals, recent, rate } = useCryptoLog();
+  const [, force] = useState(0);
+  useEffect(() => { const id = setInterval(() => force((n) => n + 1), 1000); return () => clearInterval(id); }, []);
+  const avg = (ms: number, n: number) => (n ? (ms / n).toFixed(2) : '—');
+  const peak = Math.max(1, ...rate);
+  const latest = rate[rate.length - 1];
+  const kdfRate = totals.lastDeriveMs ? Math.round(totals.lastDeriveIter / (totals.lastDeriveMs / 1000)) : 0;
+  const stats = [
+    { icon: ArrowUpFromLine, k: 'Sealed', v: totals.seal.toLocaleString(), sub: `${formatBytes(totals.sealBytes)} · avg ${avg(totals.sealMs, totals.seal)} ms`, cls: 'text-emerald-400' },
+    { icon: ArrowDownToLine, k: 'Opened', v: totals.open.toLocaleString(), sub: `${formatBytes(totals.openBytes)} · avg ${avg(totals.openMs, totals.open)} ms`, cls: 'text-sky-400' },
+    { icon: KeyRound, k: 'Last unlock', v: totals.lastDeriveMs ? `${Math.round(totals.lastDeriveMs)} ms` : '—', sub: totals.lastDeriveIter ? `${totals.lastDeriveIter.toLocaleString()} PBKDF2 rounds` : 'No derivation this tab', cls: 'text-violet-400' },
+    { icon: ShieldCheck, k: 'Rejected', v: totals.fail.toLocaleString(), sub: totals.fail ? 'Failed authentication (see log)' : 'No tampering detected', cls: totals.fail ? 'text-red-400' : 'text-success' },
+  ];
+  return (
+    <div className="space-y-5">
+      <div>
+        <h2 className="text-[19px] font-semibold">Crypto monitor</h2>
+        <p className="text-[13px] text-muted mt-1">Every encryption and decryption the kernel performs, live. Save a note or open a photo and watch it happen. Only record labels, sizes and timings are shown here; keys and contents never are. This view lives in memory and is never stored.</p>
+      </div>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {stats.map((x) => (
+          <Card key={x.k} className="p-4">
+            <div className="flex items-center gap-1.5 text-[11.5px] text-muted"><x.icon size={13} className={x.cls} /> {x.k}</div>
+            <div className="text-[22px] font-semibold tabular-nums mt-1">{x.v}</div>
+            <div className="text-[11px] text-faint truncate">{x.sub}</div>
+          </Card>
+        ))}
+      </div>
+      <Card className="p-4">
+        <div className="flex items-baseline justify-between mb-2">
+          <span className="text-[12px] font-semibold text-muted">Throughput (last 40 s)</span>
+          <span className="text-[12px] tabular-nums">{formatBytes(latest)}/s</span>
+        </div>
+        <div className="h-16 flex items-end gap-[3px]">
+          {rate.map((b, i) => (
+            <div key={i} className="flex-1 rounded-t-sm bg-accent/70 transition-[height] duration-500" style={{ height: `${Math.max(2, (b / peak) * 100)}%`, opacity: b ? 1 : 0.25 }} />
+          ))}
+        </div>
+        {kdfRate > 0 && <div className="text-[11px] text-faint mt-2">Your device derives ≈{kdfRate.toLocaleString()} PBKDF2 rounds/s. An attacker guessing passphrases pays the same {totals.lastDeriveIter.toLocaleString()}-round cost for <i>every</i> guess.</div>}
+      </Card>
+      <Card className="overflow-hidden">
+        <div className="flex items-center px-4 h-10 border-b border-line text-[12px] font-semibold text-muted">
+          <span className="flex-1">Live operations</span>
+          <span className="flex items-center gap-1.5 font-normal"><span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" /> recording</span>
+        </div>
+        {recent.length === 0 ? <div className="p-8 text-center text-[12.5px] text-faint">Nothing yet. Open or save a file.</div> : (
+          <div className="max-h-[360px] overflow-y-auto font-mono text-[11px]">
+            {recent.map((e) => (
+              <div key={e.id} className="flex items-center gap-3 px-4 py-1.5 border-b border-line last:border-0 animate-fade-in">
+                <span className="w-14 text-faint shrink-0">{timeAgo(e.t)}</span>
+                <span className={cx('w-14 text-center rounded px-1 py-0.5 text-[10px] font-bold shrink-0', OP_STYLE[e.op].cls)}>{OP_STYLE[e.op].label}</span>
+                <span className="flex-1 min-w-0 truncate font-sans text-[12px]"><span className="text-fg">{describe(e)}</span> <span className="text-faint font-mono text-[10.5px]">{e.label}</span></span>
+                <span className="w-16 text-right text-muted shrink-0">{e.op === 'derive' ? '' : formatBytes(e.bytes)}</span>
+                <span className="w-16 text-right text-faint shrink-0">{e.ms < 1 ? `${(e.ms * 1000).toFixed(0)} µs` : `${e.ms.toFixed(1)} ms`}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+/* ---------- Integrity scan ---------- */
+function IntegrityScan() {
+  const [running, setRunning] = useState(false);
+  const [prog, setProg] = useState<[number, number]>([0, 0]);
+  const [report, setReport] = useState<FsckReport | null>(null);
+  const [err, setErr] = useState('');
+  const run = async () => {
+    setRunning(true); setErr(''); setReport(null);
+    try { setReport(await vfs.fsck((d, t) => setProg([d, t]))); } catch (e) { setErr((e as Error).message); } finally { setRunning(false); }
+  };
+  const bad = report ? report.corrupt.length + report.missing.length : 0;
+  return (
+    <Card className="p-4">
+      <div className="flex items-center gap-3">
+        <div className={cx('w-9 h-9 rounded-xl flex items-center justify-center shrink-0', report && !bad ? 'bg-success/15 text-success' : bad ? 'bg-danger/15 text-danger' : 'bg-accent/15 text-accent')}>
+          {report && !bad ? <Check size={17} /> : <ScanLine size={17} />}
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="text-[13px] font-semibold">Integrity scan</div>
+          <div className="text-[12px] text-muted">
+            {running ? `Authenticating ${prog[0]} / ${prog[1]} records…`
+              : report ? (bad ? `${bad} problem${bad > 1 ? 's' : ''} found in ${report.blobs} records` : `All ${report.blobs} encrypted records verified (${formatBytes(report.bytes)}) in ${Math.round(report.ms)} ms${report.reclaimed ? ` · reclaimed ${report.reclaimed} orphaned` : ''}`)
+              : 'Checks the GCM tag on every stored record. A single altered bit anywhere will show up here.'}
+          </div>
+        </div>
+        <Button size="sm" variant={report ? 'secondary' : 'primary'} loading={running} onClick={run}>{report ? 'Scan again' : 'Verify now'}</Button>
+      </div>
+      {running && prog[1] > 0 && <div className="mt-3 h-1.5 rounded-full bg-line overflow-hidden"><div className="h-full bg-accent transition-[width]" style={{ width: `${(prog[0] / prog[1]) * 100}%` }} /></div>}
+      {err && <div className="mt-2 text-[12px] text-danger">{err}</div>}
+      {bad > 0 && (
+        <div className="mt-3 rounded-lg bg-danger/10 border border-danger/25 p-3 text-[11.5px] space-y-1 max-h-40 overflow-y-auto">
+          {report!.corrupt.map((p) => <div key={p}><b className="text-danger">Tampered/corrupt</b> · <span className="font-mono">{p}</span></div>)}
+          {report!.missing.map((p) => <div key={p}><b className="text-warn">Missing data</b> · <span className="font-mono">{p}</span></div>)}
+          <div className="text-muted pt-1">Restore affected files from Version history or a backup.</div>
+        </div>
+      )}
+    </Card>
   );
 }

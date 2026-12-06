@@ -11,7 +11,10 @@ import { vfs, useVfs } from '../kernel/vfs';
 import { wm } from '../kernel/windows';
 import { dialog } from '../kernel/dialog';
 import { toast, notify } from '../kernel/notify';
-import { createBackup, readBackupInfo, restoreBackup } from '../kernel/backup';
+import { writeBackup, openBackupSink, backupFileName, readBackupInfo, restoreBackup } from '../kernel/backup';
+import { resetAppDataCache, flushAppData } from '../kernel/appdata';
+import { loadInstalledApps } from '../sdk/apps';
+import { loadPrivacy } from '../kernel/privacy';
 import { importHostFiles, pickHostFiles } from '../kernel/launcher';
 import { WALLPAPERS } from '../shell/Wallpaper';
 import { shell } from '../shell/store';
@@ -306,6 +309,7 @@ function StoragePage() {
   const u = useMemo(() => vfs.usage(), [nodes]);
   const [est, setEst] = useState<{ usage?: number; quota?: number; persisted?: boolean }>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const [pct, setPct] = useState(0);
   useEffect(() => {
     void (async () => {
       const e = await navigator.storage?.estimate?.().catch(() => undefined);
@@ -316,16 +320,22 @@ function StoragePage() {
 
   const kinds = Object.entries(u.byKind).sort((a, b) => b[1] - a[1]);
   const colors = ['#6366f1', '#ec4899', '#22c55e', '#f59e0b', '#06b6d4', '#a855f7'];
+  const progress = (done: number, total: number) => setPct(total ? Math.min(100, Math.round((done / total) * 100)) : 100);
 
   const backup = async () => {
-    const pw = await dialog.prompt({ title: 'Create encrypted backup', message: 'Choose a password for this backup file. It\'s independent of your login passphrase — you\'ll need it to restore.', password: true, label: 'Backup password (min 8 characters)', confirmLabel: 'Continue', validate: (v) => (v.length < 8 ? 'At least 8 characters' : null) });
+    const pw = await dialog.prompt({ title: 'Create encrypted backup', message: "Choose a password for this backup file. It's independent of your login passphrase — you'll need it to restore.", password: true, label: 'Backup password (min 8 characters)', confirmLabel: 'Continue', validate: (v) => (v.length < 8 ? 'At least 8 characters' : null) });
     if (!pw) return;
-    const pw2 = await dialog.prompt({ title: 'Confirm backup password', password: true, confirmLabel: 'Create backup', validate: (v) => (v !== pw ? 'Passwords do not match' : null) });
+    const pw2 = await dialog.prompt({ title: 'Confirm backup password', password: true, confirmLabel: 'Choose location…', validate: (v) => (v !== pw ? 'Passwords do not match' : null) });
     if (!pw2) return;
-    setBusy('backup');
+    // Ask for the destination while we still have the user's click (needed for the save picker).
+    const sink = await openBackupSink(backupFileName());
+    if (!sink) return;
+    setBusy('backup'); setPct(0);
     try {
-      const n = await createBackup(pw);
-      notify({ appId: 'settings', title: 'Backup created', body: `${n} files encrypted into a .aether file in your browser's downloads.`, tone: 'success' });
+      await flushAppData();
+      await vfs.flush();
+      const n = await writeBackup(pw, sink, progress);
+      notify({ appId: 'settings', title: 'Backup created', body: `${n} files sealed with AES-256-GCM in streamed, tamper-evident frames.`, tone: 'success' });
     } catch (e) { toast((e as Error).message, 'error'); } finally { setBusy(null); }
   };
 
@@ -334,12 +344,17 @@ function StoragePage() {
     if (!file) return;
     try {
       const info = await readBackupInfo(file);
-      const pw = await dialog.prompt({ title: 'Restore backup', message: `Created ${info.created ? new Date(info.created).toLocaleString() : 'unknown'} · ${info.files ?? '?'} files`, password: true, label: 'Backup password', confirmLabel: 'Restore' });
+      const pw = await dialog.prompt({ title: 'Restore backup', message: `Created ${info.created ? new Date(info.created).toLocaleString() : 'unknown'} · ${info.files ?? '?'} files${info.v === 2 ? ` · ${formatBytes(info.bytes)}` : ' · legacy format'}`, password: true, label: 'Backup password', confirmLabel: 'Restore' });
       if (!pw) return;
-      const replace = await dialog.confirm({ title: 'How should files be restored?', message: 'Merge keeps your current files and adds restored ones (renaming conflicts).\nReplace erases current files first.', confirmLabel: 'Replace everything', cancelLabel: 'Merge', danger: true });
-      setBusy('restore');
-      const n = await restoreBackup(file, pw, replace ? 'replace' : 'merge');
-      notify({ appId: 'settings', title: 'Backup restored', body: `${n} files restored and re-encrypted.`, tone: 'success' });
+      const replace = await dialog.confirm({ title: 'How should files be restored?', message: 'Merge keeps your current files and adds restored ones (renaming conflicts).\nReplace erases current files first — but only after the whole backup has been verified.', confirmLabel: 'Replace everything', cancelLabel: 'Merge', danger: true });
+      setBusy('restore'); setPct(0);
+      await flushAppData();
+      const n = await restoreBackup(file, pw, replace ? 'replace' : 'merge', false, progress);
+      await vfs.flush();
+      // App state files were replaced underneath the in-memory caches: reload them.
+      resetAppDataCache();
+      await Promise.all([loadPrivacy(), loadInstalledApps()]);
+      notify({ appId: 'settings', title: 'Backup restored', body: `${n} files verified, decrypted and re-encrypted with this vault's key.`, tone: 'success' });
     } catch (e) { toast((e as Error).message, 'error'); } finally { setBusy(null); }
   };
 
@@ -362,6 +377,7 @@ function StoragePage() {
         </div>
         <div className="flex flex-wrap gap-4 mt-3 text-[12px] text-muted">
           {kinds.map(([k, v], i) => <span key={k} className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full" style={{ background: colors[i % colors.length] }} /> <span className="capitalize">{k === 'application' ? 'Data' : k}</span> {formatBytes(v)}</span>)}
+          {u.versions > 0 && <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full border border-line-strong" /> Version history {formatBytes(u.versionBytes)} · {u.versions} snapshots</span>}
         </div>
       </Card>
       <Group title="Device storage">
@@ -371,8 +387,8 @@ function StoragePage() {
       </Group>
       {mode !== 'guest' && (
         <Group title="Backup" desc="Backups are a single portable file encrypted with AES-256-GCM. You can restore it on any device running AetherOS.">
-          <Row icon={Download} title="Create encrypted backup" desc="Downloads a .aether file protected by a password you choose."><Button size="sm" variant="primary" loading={busy === 'backup'} onClick={backup}>Back up…</Button></Row>
-          <Row icon={Upload} title="Restore from backup"><Button size="sm" loading={busy === 'restore'} onClick={restore}>Restore…</Button></Row>
+          <Row icon={Download} title="Create encrypted backup" desc="Streams a .aether file protected by a password you choose."><Button size="sm" variant="primary" loading={busy === 'backup'} disabled={!!busy} onClick={backup}>{busy === 'backup' ? `${pct}%` : 'Back up…'}</Button></Row>
+          <Row icon={Upload} title="Restore from backup" desc="Every frame is authenticated; a damaged or edited backup is rejected before anything changes."><Button size="sm" loading={busy === 'restore'} disabled={!!busy} onClick={restore}>{busy === 'restore' ? `${pct}%` : 'Restore…'}</Button></Row>
         </Group>
       )}
       <Group title="Danger zone">

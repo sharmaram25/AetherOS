@@ -11,6 +11,8 @@ import { useSession, session } from '../kernel/session';
 import { useSensors, useNetwork } from '../kernel/privacy';
 import { useTimers, timers } from '../kernel/scheduler';
 import { useNotify } from '../kernel/notify';
+import { useCryptoLog } from '../kernel/cryptolog';
+import { useVfs } from '../kernel/vfs';
 import { shell, useShell } from './store';
 import { useNow, cx, openMenuAt, type MenuItem } from '../ui';
 import { Logo } from './Logo';
@@ -141,10 +143,7 @@ export function TopBar() {
             <BatIcon size={16} /><span className="text-[11px] text-muted tabular-nums">{Math.round(battery.level * 100)}%</span>
           </BarBtn>
         )}
-        <BarBtn onClick={() => wm.open('shield')} title={`Encrypted · ${mode === 'passphrase' ? 'passphrase' : mode === 'guest' ? 'RAM only' : 'device key'} · ${external} external requests`} className="px-1.5 relative">
-          {mode === 'device' ? <MonitorSmartphone size={14} className="text-success" /> : <ShieldCheck size={14} className={mode === 'guest' ? 'text-warn' : 'text-success'} />}
-          {external > 0 && <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-warn" />}
-        </BarBtn>
+        <ShieldIndicator mode={mode} external={external} />
         <BarBtn onClick={() => shell.open('spotlight')} title="Search (Ctrl K)" className="px-1.5"><Search size={14} /></BarBtn>
         <div className="relative">
           <BarBtn onClick={() => shell.open('quick')} className={cx('px-1.5', panel === 'quick' && 'bg-active')} title="Control center"><SlidersHorizontal size={14} /></BarBtn>
@@ -164,5 +163,33 @@ function BarBtn({ children, onClick, className, title }: { children: React.React
     <button onClick={onClick} title={title} className={cx('h-[22px] rounded-md flex items-center hover:bg-hover transition-colors', className)}>
       {children}
     </button>
+  );
+}
+
+/** Shield status that blinks on every real seal/open, so encryption is something you can see happen. */
+function ShieldIndicator({ mode, external }: { mode: string | null; external: number }) {
+  const pulse = useCryptoLog((s) => s.pulse);
+  const last = useCryptoLog((s) => s.recent[0]);
+  const saveError = useVfs((s) => s.saveError);
+  const [flash, setFlash] = useState<'seal' | 'open' | null>(null);
+  useEffect(() => {
+    if (!pulse || !last || (last.op !== 'seal' && last.op !== 'open')) return;
+    setFlash(last.op);
+    const t = setTimeout(() => setFlash(null), 450);
+    return () => clearTimeout(t);
+  }, [pulse]); // eslint-disable-line react-hooks/exhaustive-deps
+  const title = saveError
+    ? `Saving failed: ${saveError}`
+    : `Encrypted · ${mode === 'passphrase' ? 'passphrase' : mode === 'guest' ? 'RAM only' : 'device key'} · ${external} external requests · click for the live crypto monitor`;
+  return (
+    <BarBtn onClick={() => wm.open('shield', { tab: saveError ? 'encryption' : 'monitor' })} title={title} className="px-1.5 relative">
+      <span className={cx('relative flex transition-transform duration-200', flash && 'scale-125')}>
+        {mode === 'device' && !saveError
+          ? <MonitorSmartphone size={14} className="text-success" />
+          : <ShieldCheck size={14} className={saveError ? 'text-danger' : mode === 'guest' ? 'text-warn' : 'text-success'} />}
+        {flash && <span className={cx('absolute -inset-1 rounded-full animate-ping', flash === 'seal' ? 'bg-emerald-400/40' : 'bg-sky-400/40')} />}
+      </span>
+      {(external > 0 || saveError) && <span className={cx('absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full', saveError ? 'bg-danger' : 'bg-warn')} />}
+    </BarBtn>
   );
 }

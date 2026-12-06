@@ -92,7 +92,7 @@ export function useAutoLock() {
     const bump = () => { last = Date.now(); };
     const events = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'];
     events.forEach((ev) => window.addEventListener(ev, bump, { passive: true }));
-    const id = minutes > 0 ? setInterval(() => { if (Date.now() - last > minutes * 60_000) void session.lock(); }, 5000) : null;
+    const id = minutes > 0 ? setInterval(() => { if (Date.now() - last > minutes * 60_000) void session.lock(`Locked automatically after ${minutes} minute${minutes > 1 ? 's' : ''} of inactivity.`); }, 5000) : null;
     const vis = () => { if (lockOnHide && document.visibilityState === 'hidden') void session.lock(); };
     document.addEventListener('visibilitychange', vis);
     return () => {

@@ -6,8 +6,11 @@
  *  - Nothing in this file ever touches the network or persistent storage.
  */
 
+import { record, labelFor } from './cryptolog';
+
 export const PBKDF2_ITERATIONS = 600_000;
 const subtle = globalThis.crypto.subtle;
+const clock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -60,14 +63,17 @@ function buf(data: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 export async function deriveKey(passphrase: string, salt: Uint8Array, iterations = PBKDF2_ITERATIONS): Promise<CryptoKey> {
+  const t0 = clock();
   const base = await subtle.importKey('raw', buf(utf8(passphrase.normalize('NFKC'))), 'PBKDF2', false, ['deriveKey']);
-  return subtle.deriveKey(
+  const key = await subtle.deriveKey(
     { name: 'PBKDF2', salt: buf(salt), iterations, hash: 'SHA-256' },
     base,
     { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt', 'decrypt'],
   );
+  record('derive', `pbkdf2 × ${iterations.toLocaleString('en-US')}`, 32, clock() - t0, iterations);
+  return key;
 }
 
 export async function importAesKey(raw: Uint8Array, extractable = false): Promise<CryptoKey> {
@@ -81,6 +87,7 @@ export async function generateDeviceKey(): Promise<CryptoKey> {
 
 /** Encrypt → [12-byte IV | ciphertext+tag] */
 export async function encrypt(key: CryptoKey, data: Uint8Array, aad?: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  const t0 = clock();
   const iv = randomBytes(12);
   const params: AesGcmParams = { name: 'AES-GCM', iv };
   if (aad) params.additionalData = buf(aad);
@@ -88,16 +95,27 @@ export async function encrypt(key: CryptoKey, data: Uint8Array, aad?: Uint8Array
   const out = new Uint8Array(new ArrayBuffer(12 + ct.length));
   out.set(iv, 0);
   out.set(ct, 12);
+  record('seal', labelFor(aad), data.byteLength, clock() - t0);
   return out;
 }
 
 export async function decrypt(key: CryptoKey, blob: Uint8Array, aad?: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  const t0 = clock();
   const b = buf(blob);
+  if (b.byteLength < 12 + 16) throw new DOMException('Ciphertext too short', 'OperationError');
   const iv = b.slice(0, 12);
   const ct = b.slice(12);
   const params: AesGcmParams = { name: 'AES-GCM', iv };
   if (aad) params.additionalData = buf(aad);
-  return new Uint8Array(await subtle.decrypt(params, key, ct));
+  try {
+    const pt = new Uint8Array(await subtle.decrypt(params, key, ct));
+    record('open', labelFor(aad), pt.byteLength, clock() - t0);
+    return pt;
+  } catch (e) {
+    // GCM tag mismatch: wrong key, tampered bytes, or a record moved to another slot.
+    record('fail', labelFor(aad), ct.byteLength, clock() - t0);
+    throw e;
+  }
 }
 
 export async function encryptJSON(key: CryptoKey, value: unknown, aad?: string) {

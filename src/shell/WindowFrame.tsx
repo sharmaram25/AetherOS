@@ -5,8 +5,38 @@ import { wm, useWindows, zoneRect, workArea, TOPBAR_H, WORKSPACES, type Win, typ
 import { getApp } from '../kernel/registry';
 import { AppGlyph, Button, Spinner, WinContext, cx, openMenu, type MenuItem } from '../ui';
 import { useSettings } from '../kernel/settings';
+import { detent } from '../lib/sound';
 
 const MIN_W = 320, MIN_H = 220;
+const MAGNET = 12;          // px: edges closer than this stick together
+const FLICK = 1.4;          // px/ms: release speed that throws a window into a snap zone
+
+/** Vertical/horizontal lines a dragged window's edges can stick to: the work area and other windows. */
+function magnetLines(selfId: string) {
+  const { wins, ws } = useWindows.getState();
+  const a = workArea();
+  const xs: { v: number; lo: number; hi: number }[] = [{ v: a.x, lo: -1e9, hi: 1e9 }, { v: a.x + a.w, lo: -1e9, hi: 1e9 }];
+  const ys: { v: number; lo: number; hi: number }[] = [{ v: a.y, lo: -1e9, hi: 1e9 }, { v: a.y + a.h, lo: -1e9, hi: 1e9 }];
+  for (const w of Object.values(wins)) {
+    if (w.id === selfId || w.ws !== ws || w.state !== 'normal') continue;
+    xs.push({ v: w.x, lo: w.y, hi: w.y + w.h }, { v: w.x + w.w, lo: w.y, hi: w.y + w.h });
+    ys.push({ v: w.y, lo: w.x, hi: w.x + w.w }, { v: w.y + w.h, lo: w.x, hi: w.x + w.w });
+  }
+  return { xs, ys };
+}
+
+/** Pull a position onto the nearest line within MAGNET px (either edge of the window may stick). */
+function attract(pos: number, size: number, lines: { v: number; lo: number; hi: number }[], spanLo: number, spanHi: number) {
+  let best: number | null = null, dist = MAGNET + 1;
+  for (const l of lines) {
+    if (spanHi < l.lo - MAGNET || spanLo > l.hi + MAGNET) continue; // not alongside this edge
+    for (const cand of [l.v, l.v - size]) {
+      const d = Math.abs(pos - cand);
+      if (d < dist) { dist = d; best = cand; }
+    }
+  }
+  return best;
+}
 
 class AppBoundary extends Component<{ children: React.ReactNode; name: string; onRestart: () => void }, { error: Error | null }> {
   state = { error: null as Error | null };
@@ -83,7 +113,7 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
     transform = `translate3d(${overviewRect.x}px, ${overviewRect.y}px, 0) scale(${s})`;
   }
 
-  /* ---------- Dragging ---------- */
+  /* ---------- Dragging (magnetic edges, flick-to-snap) ---------- */
   const startDrag = (e: React.PointerEvent) => {
     if (e.button !== 0 || overview) return;
     if ((e.target as HTMLElement).closest('button, input, [data-no-drag]')) return;
@@ -93,6 +123,11 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
     let base = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
     let moved = false;
     let zone: SnapZone | null = null;
+    let pos = { x: base.x, y: base.y };
+    let stuck = { x: false, y: false };
+    const lines = magnetLines(win.id);
+    const trail: { x: number; y: number; t: number }[] = [];
+    const sounds = useSettings.getState().sounds;
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     document.body.classList.add('dragging-window');
 
@@ -101,6 +136,7 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
       if (!moved && Math.hypot(dx, dy) < 4) return;
       if (!moved) {
         moved = true;
+        el.classList.add('window-lifted');
         if (win.snap || maximized) {
           // Pop out of snap, keeping the cursor at the same relative spot of the title bar.
           const r = win.restore ?? { x: base.x, y: base.y, w: Math.min(base.w, 900), h: Math.min(base.h, 640) };
@@ -111,22 +147,45 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
           el.style.height = `${r.h}px`;
         }
       }
-      const nx = base.x + dx;
-      const ny = Math.max(TOPBAR_H, base.y + dy);
+      trail.push({ x: ev.clientX, y: ev.clientY, t: ev.timeStamp });
+      if (trail.length > 6) trail.shift();
+      let nx = base.x + dx;
+      let ny = Math.max(TOPBAR_H, base.y + dy);
+      if (!ev.shiftKey) {
+        const mx = attract(nx, base.w, lines.xs, ny, ny + base.h);
+        const my = attract(ny, base.h, lines.ys, nx, nx + base.w);
+        if (mx !== null) nx = mx;
+        if (my !== null) ny = Math.max(TOPBAR_H, my);
+        const sx = mx !== null, sy = my !== null;
+        if ((sx && !stuck.x) || (sy && !stuck.y)) detent('tick', sounds);
+        stuck = { x: sx, y: sy };
+      }
+      pos = { x: nx, y: ny };
       el.style.transform = `translate3d(${nx}px, ${ny}px, 0)`;
       const z = snapZoneAt(ev.clientX, ev.clientY);
       if (z !== zone) { zone = z; useSnapPreview.set(z); }
     };
-    const up = (ev: PointerEvent) => {
+    const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       document.body.classList.remove('dragging-window');
+      el.classList.remove('window-lifted');
       useSnapPreview.set(null);
       if (!moved) return;
-      if (zone) wm.snap(win.id, zone);
+      // Flick: a fast release throws the window toward the edge it was heading for.
+      if (!zone && trail.length >= 2) {
+        const a = trail[0], b = trail[trail.length - 1];
+        const dt = Math.max(1, b.t - a.t);
+        const vx = (b.x - a.x) / dt, vy = (b.y - a.y) / dt;
+        if (b.t - a.t < 120) {
+          if (Math.abs(vx) > FLICK && Math.abs(vx) > Math.abs(vy)) zone = vx < 0 ? 'left' : 'right';
+          else if (vy < -FLICK && Math.abs(vy) > Math.abs(vx)) zone = 'max';
+        }
+      }
+      if (zone) { wm.snap(win.id, zone); detent('snap', sounds); }
       else {
-        const nx = Math.min(window.innerWidth - 80, Math.max(80 - base.w, base.x + ev.clientX - startX));
-        const ny = Math.min(window.innerHeight - 40, Math.max(TOPBAR_H, base.y + ev.clientY - startY));
+        const nx = Math.min(window.innerWidth - 80, Math.max(80 - base.w, pos.x));
+        const ny = Math.min(window.innerHeight - 40, Math.max(TOPBAR_H, pos.y));
         wm.setBounds(win.id, { x: nx, y: ny });
       }
     };

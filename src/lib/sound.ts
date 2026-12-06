@@ -1,7 +1,7 @@
 /** Tiny synthesized UI sounds — no audio files, no network. */
 let ctx: AudioContext | null = null;
 
-type Kind = 'notify' | 'error' | 'click' | 'unlock' | 'lock' | 'alarm' | 'trash';
+type Kind = 'notify' | 'error' | 'click' | 'unlock' | 'lock' | 'alarm' | 'trash' | 'tick' | 'snap';
 
 const RECIPES: Record<Kind, [number, number, number][]> = {
   // [frequency, startOffset, duration]
@@ -12,6 +12,8 @@ const RECIPES: Record<Kind, [number, number, number][]> = {
   lock: [[990, 0, 0.1], [660, 0.08, 0.18]],
   alarm: [[880, 0, 0.2], [880, 0.3, 0.2], [880, 0.6, 0.2], [1175, 0.9, 0.4]],
   trash: [[400, 0, 0.06], [250, 0.05, 0.12]],
+  tick: [[2400, 0, 0.012]],
+  snap: [[520, 0, 0.05], [780, 0.035, 0.07]],
 };
 
 export function sound(kind: Kind, volume = 0.06) {
@@ -32,4 +34,10 @@ export function sound(kind: Kind, volume = 0.06) {
       osc.stop(t0 + off + dur + 0.02);
     }
   } catch { /* audio unavailable */ }
+}
+
+/** A tiny physical "detent": a soft click plus a haptic pulse where supported. */
+export function detent(kind: 'tick' | 'snap', enabled: boolean) {
+  if (enabled) sound(kind, kind === 'tick' ? 0.025 : 0.04);
+  try { navigator.vibrate?.(kind === 'tick' ? 4 : 10); } catch { /* unsupported */ }
 }

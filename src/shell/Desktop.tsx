@@ -18,13 +18,18 @@ import { useVfs, vfs, type FsNode } from '../kernel/vfs';
 import { wm, TOPBAR_H } from '../kernel/windows';
 import { dialog } from '../kernel/dialog';
 import { openPath, importHostFiles, exportToHost, pickHostFiles } from '../kernel/launcher';
-import { toast } from '../kernel/notify';
+import { toast, toastUndo } from '../kernel/notify';
 import { HOME, validName, dirname, join } from '../lib/path';
 import { FileIcon } from './FileIcon';
 import { cx, openMenu, type MenuItem } from '../ui';
 import { newNote } from './commands';
 
 const DESK = `${HOME}/Desktop`;
+
+async function trashWithUndo(paths: string[]) {
+  const moved = await vfs.trash(paths);
+  if (moved.length) toastUndo(`Moved ${moved.length} item${moved.length > 1 ? 's' : ''} to Trash`, async () => { for (const p of moved) await vfs.restore(p); });
+}
 const CELL_W = 92, CELL_H = 96;
 
 export function Desktop() {
@@ -100,7 +105,7 @@ function DesktopSurface() {
       ...(n.kind === 'file' ? [{ label: 'Export to computer', icon: Download, onClick: () => void exportToHost(n.path) }] : []),
       { label: 'Show in Files', icon: Info, onClick: () => { wm.open('files', { path: DESK, select: n.path }); } },
       { separator: true },
-      { label: 'Move to Trash', icon: Trash2, danger: true, shortcut: 'Del', onClick: () => void vfs.trash(sel) },
+      { label: 'Move to Trash', icon: Trash2, danger: true, shortcut: 'Del', onClick: () => void trashWithUndo(sel) },
     ]);
   };
 
@@ -149,7 +154,7 @@ function DesktopSurface() {
       onDrop={onDrop}
       tabIndex={-1}
       onKeyDown={(e) => {
-        if ((e.key === 'Delete' || e.key === 'Backspace') && selected.length) void vfs.trash(selected);
+        if ((e.key === 'Delete' || e.key === 'Backspace') && selected.length) void trashWithUndo(selected);
         if (e.key === 'Enter' && selected.length) selected.forEach((p) => void openPath(p));
         if ((e.ctrlKey || e.metaKey) && e.key === 'a') { e.preventDefault(); setSelected(items.map((i) => i.path)); }
       }}

@@ -4,10 +4,13 @@
  */
 import { create } from 'zustand';
 import {
-  readHeader, createVault, unlockVault, encryptedBackend, memoryBackend, type VaultHeader, type VaultMode,
+  readHeader, createVault, unlockVault, encryptedBackend, memoryBackend, rekeyVault, type VaultHeader, type VaultMode,
   getLockout, registerFailure, clearFailures,
 } from './vault';
-import { vfs } from './vfs';
+import { vfs, useVfs } from './vfs';
+import { PBKDF2_ITERATIONS } from './crypto';
+import { acquireVault, releaseVault, initTabCoordinator } from './tablock';
+import { resetCryptoLog } from './cryptolog';
 import { seedFileSystem } from './seed';
 import { useWindows, wm, type Win } from './windows';
 import { flushAppData, loadAppData, resetAppDataCache, setAppData } from './appdata';
@@ -18,7 +21,7 @@ import { readLegacyV1, deleteLegacyV1 } from './db';
 import { loadInstalledApps } from '../sdk/apps';
 import { startScheduler, stopScheduler } from './scheduler';
 import { sound } from '../lib/sound';
-import { useNotify } from './notify';
+import { useNotify, notify } from './notify';
 
 export type Phase = 'boot' | 'setup' | 'locked' | 'desktop';
 export type SessionMode = VaultMode | 'guest';
@@ -29,9 +32,11 @@ interface SessionStore {
   header: VaultHeader | null;
   unlockedAt: number;
   busy: boolean;
+  /** Why the session was locked, when it wasn't the user's choice (shown on the lock screen). */
+  lockReason: string | null;
 }
 
-export const useSession = create<SessionStore>(() => ({ phase: 'boot', mode: null, header: null, unlockedAt: 0, busy: false }));
+export const useSession = create<SessionStore>(() => ({ phase: 'boot', mode: null, header: null, unlockedAt: 0, busy: false, lockReason: null }));
 
 const lockHooks = new Set<() => void | Promise<void>>();
 /** Apps register a hook to flush unsaved work before the session locks. */
@@ -41,6 +46,19 @@ export function onBeforeLock(fn: () => void | Promise<void>) {
 }
 
 let unsubSession: (() => void) | null = null;
+let unsubHealth: (() => void) | null = null;
+
+/** Surface storage failures (e.g. quota exceeded) instead of failing silently. */
+function watchStorageHealth() {
+  unsubHealth?.();
+  unsubHealth = useVfs.subscribe((s, prev) => {
+    if (s.saveError && s.saveError !== prev.saveError) {
+      notify({ appId: 'settings', title: 'Changes could not be saved', body: `${s.saveError}. AetherOS will keep retrying — free up space or export a backup.`, tone: 'error' });
+    } else if (!s.saveError && prev.saveError) {
+      notify({ appId: 'settings', title: 'Saving resumed', body: 'All changes are safely stored again.', tone: 'success', transient: true });
+    }
+  });
+}
 
 interface SavedSession { wins: Win[]; ws: number }
 
@@ -74,8 +92,9 @@ async function enterDesktop(mode: SessionMode) {
     wm.switchWs(saved.ws ?? 0);
   }
   watchSessionLayout();
+  watchStorageHealth();
   startScheduler();
-  useSession.setState({ phase: 'desktop', mode, unlockedAt: Date.now(), busy: false });
+  useSession.setState({ phase: 'desktop', mode, unlockedAt: Date.now(), busy: false, lockReason: null });
 }
 
 export const session = {
@@ -106,6 +125,7 @@ export const session = {
       await enterDesktop('guest');
       return;
     }
+    await acquireVault();
     const dek = await createVault(opts.passphrase, opts.hint);
     const header = await readHeader();
     await vfs.mount(encryptedBackend(dek), () => seedFileSystem(vfs, { userName, legacy }));
@@ -120,14 +140,9 @@ export const session = {
     const lock = getLockout();
     if (lock.until > Date.now()) throw new Error(`Too many attempts. Try again in ${Math.ceil((lock.until - Date.now()) / 1000)}s.`);
     useSession.setState({ busy: true });
+    let dek: CryptoKey;
     try {
-      const dek = await unlockVault(passphrase);
-      clearFailures();
-      await vfs.mount(encryptedBackend(dek));
-      const header = await readHeader();
-      useSession.setState({ header });
-      await enterDesktop(header!.mode);
-      if (useSettings.getState().sounds) sound('unlock');
+      dek = await unlockVault(passphrase);
     } catch (e) {
       useSession.setState({ busy: false });
       const l = registerFailure();
@@ -135,9 +150,26 @@ export const session = {
       if (l.until > Date.now()) throw new Error(`${msg}. Locked for ${Math.ceil((l.until - Date.now()) / 1000)}s.`);
       throw new Error(msg);
     }
+    clearFailures();
+    try {
+      // Become the only tab allowed to write this vault (others flush and lock).
+      await acquireVault();
+      await vfs.mount(encryptedBackend(dek));
+      const header = await readHeader();
+      useSession.setState({ header });
+      await enterDesktop(header!.mode);
+      if (useSettings.getState().sounds) sound('unlock');
+      if (passphrase && header?.mode === 'passphrase' && (header.iter ?? 0) < PBKDF2_ITERATIONS) void upgradeKdf(passphrase);
+    } catch (e) {
+      releaseVault();
+      vfs.detach();
+      useSession.setState({ busy: false });
+      // The passphrase was right; this is a storage problem, not a brute-force attempt.
+      throw new Error(`Unlocked, but your files couldn't be opened: ${(e as Error).message || 'unknown error'}`);
+    }
   },
 
-  async lock() {
+  async lock(reason: string | null = null) {
     const s = useSession.getState();
     if (s.phase !== 'desktop') return;
     if (s.mode === 'guest') {
@@ -154,7 +186,26 @@ export const session = {
     await Promise.allSettled([...lockHooks].map((fn) => fn()));
     await session.teardown();
     if (useSettings.getState().sounds) sound('lock');
-    useSession.setState({ phase: 'locked' });
+    useSession.setState({ phase: 'locked', lockReason: reason });
+  },
+
+  /** Another tab took over the vault. `graceful` = we were asked and may still flush. */
+  async evict({ graceful }: { graceful: boolean }) {
+    const s = useSession.getState();
+    if (s.phase !== 'desktop' || s.mode === 'guest') { releaseVault(); return; }
+    const reason = 'AetherOS was opened in another tab. Unlock here to continue in this one.';
+    if (graceful) { await session.lock(reason); return; }
+    // The lock was stolen while we were frozen: our state may be stale — write nothing.
+    dialog.dismissAll();
+    unsubSession?.(); unsubSession = null;
+    unsubHealth?.(); unsubHealth = null;
+    stopScheduler();
+    resetAppDataCache();
+    wm.closeAll();
+    vfs.detach();
+    resetSessionGrants();
+    useNotify.setState({ history: [], toasts: [], centerOpen: false });
+    useSession.setState({ phase: 'locked', lockReason: reason });
   },
 
   async teardown() {
@@ -162,6 +213,8 @@ export const session = {
     useSensors.getState().active.forEach(() => void 0);
     unsubSession?.();
     unsubSession = null;
+    unsubHealth?.();
+    unsubHealth = null;
     stopScheduler();
     // Persist layout before the windows go away.
     const ws = useWindows.getState();
@@ -173,9 +226,25 @@ export const session = {
     await vfs.unmount();
     resetAppDataCache();
     resetSessionGrants();
+    resetCryptoLog();
+    releaseVault();
     useNotify.setState({ history: [], toasts: [], centerOpen: false });
   },
 };
+
+/** Re-wrap the data key with the current KDF cost (vaults created under older, weaker settings). */
+async function upgradeKdf(passphrase: string) {
+  try {
+    const h = useSession.getState().header;
+    const header = await rekeyVault(passphrase, passphrase, h?.hint);
+    useSession.setState({ header });
+    notify({ appId: 'shield', title: 'Key protection upgraded', body: `Your passphrase now uses ${PBKDF2_ITERATIONS.toLocaleString()} PBKDF2 rounds.`, tone: 'success' });
+  } catch (e) {
+    console.warn('[vault] KDF upgrade skipped', e);
+  }
+}
+
+initTabCoordinator((opts) => session.evict(opts));
 
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => { void flushAppData(); void vfs.flush(); });

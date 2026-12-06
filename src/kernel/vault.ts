@@ -154,6 +154,12 @@ export interface Backend {
   getBlob(id: string): Promise<Uint8Array | null>;
   putBlob(id: string, data: Uint8Array): Promise<void>;
   delBlobs(ids: string[]): Promise<void>;
+  /** Every blob id physically present in storage (used for orphan collection). */
+  listBlobIds(): Promise<string[]>;
+  /** Authenticate a blob without caching it: decrypt and check its GCM tag. */
+  verifyBlob(id: string): Promise<'ok' | 'missing' | 'corrupt'>;
+  /** Raw stored bytes for a blob (ciphertext for the encrypted backend). */
+  rawBlob(id: string): Promise<Uint8Array | null>;
   /** Total ciphertext bytes stored (approximate). */
   usage(): Promise<number>;
 }
@@ -183,6 +189,22 @@ export function encryptedBackend(dek: CryptoKey): Backend {
     async delBlobs(ids) {
       if (ids.length) await db.delMany(ids.map(blobKey));
     },
+    async listBlobIds() {
+      return (await db.keys()).map(String).filter((k) => k.startsWith('blob:')).map((k) => k.slice(5));
+    },
+    async verifyBlob(id) {
+      const ct = await db.get<Uint8Array>(blobKey(id));
+      if (!ct) return 'missing';
+      try {
+        await decrypt(dek, ct, utf8(blobKey(id)));
+        return 'ok';
+      } catch {
+        return 'corrupt';
+      }
+    },
+    async rawBlob(id) {
+      return (await db.get<Uint8Array>(blobKey(id))) ?? null;
+    },
     async usage() {
       try {
         const est = await navigator.storage?.estimate?.();
@@ -205,6 +227,9 @@ export function memoryBackend(): Backend {
     async getBlob(id) { return blobs.get(id) ?? null; },
     async putBlob(id, data) { blobs.set(id, data); },
     async delBlobs(ids) { ids.forEach((i) => blobs.delete(i)); },
+    async listBlobIds() { return [...blobs.keys()]; },
+    async verifyBlob(id) { return blobs.has(id) ? 'ok' : 'missing'; },
+    async rawBlob(id) { return blobs.get(id) ?? null; },
     async usage() { let n = 0; blobs.forEach((b) => (n += b.byteLength)); return n; },
   };
 }

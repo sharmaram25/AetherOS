@@ -10,7 +10,7 @@ import { useNow, cx } from '../ui';
 export function LockScreen() {
   const now = useNow(1000);
   const { userName, avatarColor, use24h } = useSettings();
-  const { header, busy } = useSession();
+  const { header, busy, lockReason } = useSession();
   const [pass, setPass] = useState('');
   const [error, setError] = useState('');
   const [shake, setShake] = useState(0);
@@ -78,6 +78,7 @@ export function LockScreen() {
           {(userName[0] || 'A').toUpperCase()}
         </div>
         <div className="mt-4 text-[20px] font-semibold">{userName}</div>
+        {lockReason && <div className="mt-2 max-w-[320px] text-center text-[12.5px] text-white/70 bg-white/10 border border-white/15 rounded-xl px-3 py-2 backdrop-blur-xl">{lockReason}</div>}
 
         {needsPass ? (
           <motion.form

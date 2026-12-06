@@ -14,7 +14,7 @@ const TONE = {
 
 function Toast({ n }: { n: Note }) {
   const [hover, setHover] = useState(false);
-  const left = useRef(n.transient ? 2600 : 5500);
+  const left = useRef(n.transient ? (n.actions?.length ? 6000 : 2600) : 5500);
   useEffect(() => {
     if (hover) return;
     const start = Date.now();
@@ -29,10 +29,15 @@ function Toast({ n }: { n: Note }) {
     return (
       <motion.div
         layout initial={{ opacity: 0, y: -12, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, scale: 0.95, transition: { duration: 0.15 } }}
-        className="self-center glass rounded-full border border-line-strong shadow-xl px-4 h-10 flex items-center gap-2 text-[13px] font-medium pointer-events-auto"
+        onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+        className="self-center glass rounded-full border border-line-strong shadow-xl pl-4 pr-1.5 h-10 flex items-center gap-2 text-[13px] font-medium pointer-events-auto"
       >
         <tone.icon size={15} className={tone.cls} /> {n.title}
         {n.body && <span className="text-muted font-normal">· {n.body}</span>}
+        {n.actions?.map((a) => (
+          <button key={a.label} onClick={() => { a.run(); dismissToast(n.id); }} className="ml-1 h-7 px-3 rounded-full bg-accent text-accent-fg text-[12px] font-semibold hover:brightness-110 active:scale-95 transition">{a.label}</button>
+        ))}
+        {!n.actions?.length && <span className="w-2.5" />}
       </motion.div>
     );
   }

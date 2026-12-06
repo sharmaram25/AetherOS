@@ -1,6 +1,6 @@
 <div align="center">
 
-# AetherOS 2.0 — *Halcyon*
+# AetherOS 2.1 — *Halcyon*
 
 ### The private operating system that lives in a browser tab.
 
@@ -31,7 +31,9 @@ It's designed to be the thing you'd actually trust with your life admin, and a p
 | 🧩 **App platform** | Install sandboxed HTML apps (`.aetherapp`), capability-based SDK, permission prompts, built in Code with one-click install |
 | 🤖 **On-device AI** | Cortex: instant offline intent engine + optional WebGPU LLMs (Qwen, Llama, Phi, SmolLM) — prompts never leave the device |
 | 👻 **Guest sessions** | RAM-only sessions that vanish completely when you exit |
-| 💾 **Portable backups** | Single password-encrypted `.aether` file, restorable anywhere (merge or replace) |
+| 💾 **Portable backups** | Streamed, tamper-evident `.aether` files (per-frame AES-GCM, header-bound), verified before any restore touches your data |
+| 🕰️ **Version history** | Copy-on-write storage keeps an encrypted snapshot per editing burst — preview, restore or export any earlier version |
+| 🔬 **See it happen** | Live crypto monitor of every seal/open, one-click integrity scan of every record, and a per-file view of the raw ciphertext, IV and GCM tag |
 
 ## The app suite (19 built-in apps)
 
@@ -63,6 +65,16 @@ passphrase ──PBKDF2-SHA256 (600k, 128-bit salt)──► KEK ──AES-GCM w
 - **CSP (production build)** restricts `connect-src`, `img-src` and `form-action` so neither the OS nor sandboxed apps can exfiltrate data. The only allowed external hosts are the model mirrors used when *you* opt in to downloading an AI model.
 - **Remote images in Markdown are blocked** (no tracking pixels); external links require confirmation and never send a referrer.
 - **Clipboard hygiene** — copied secrets are auto-cleared.
+
+### Storage guarantees (v2.1)
+
+- **Crash-safe, copy-on-write.** Every write goes to a fresh blob; the encrypted index switches over atomically. Old blobs are deleted only after an index that no longer references them is durable, and orphans from interrupted sessions are collected on the next mount.
+- **No lost updates.** Index saves are serialized and coalesced; every mutation applies to the current state after its awaits.
+- **Single writer across tabs.** A Web Lock plus a BroadcastChannel hand-off: opening AetherOS in a second tab makes the first flush and lock. A frozen tab whose lock is stolen discards its state without writing.
+- **Loud failures.** If storage fills up, you're told immediately and saving retries — nothing fails silently.
+- **Integrity scan.** Shield → Encryption → *Verify now* authenticates the GCM tag of every stored record.
+
+Covered by `npm test` (Vitest against real IndexedDB semantics): concurrency, crash consistency, versioning, tamper and slot-swap detection, backup truncation/bit-flip/header-tamper detection, and the RFC 6238 TOTP vectors.
 
 **Threat model:** protects data at rest (copied browser profiles, stolen disks, other software reading storage). While unlocked, data is decrypted in the tab's memory; a compromised browser or OS is out of scope for any web app.
 
@@ -111,7 +123,8 @@ Every call is checked against the manifest *and* user consent, and logged in Shi
 ```bash
 npm install
 npm run dev        # http://localhost:3000
-npm run build      # type-checks, then builds to dist/ with the strict CSP
+npm test           # kernel + crypto test suite
+npm run build      # type-checks, runs tests, then builds to dist/ with the strict CSP
 npm run preview
 ```
 

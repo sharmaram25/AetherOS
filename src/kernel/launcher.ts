@@ -8,6 +8,7 @@ import { settings } from './settings';
 import { installApp, validateManifest } from '../sdk/apps';
 import { openWithPassword, type Sealed } from './crypto';
 import { logAccess } from './privacy';
+import { downloadBlob } from '../lib/download';
 
 export function appForPath(path: string): string {
   const node = vfs.stat(path);
@@ -131,16 +132,7 @@ export async function exportToHost(path: string) {
   logAccess('files', 'export', true, basename(path));
 }
 
-export function downloadBlob(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
-}
+export { downloadBlob };
 
 export function newFileName(dir: string, base: string) {
   return basename(vfs.uniquePath(dir, base));
