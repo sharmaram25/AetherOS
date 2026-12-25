@@ -1,7 +1,10 @@
 import { vfs } from '../kernel/vfs';
 import { useExtApps, type ExtManifest } from '../kernel/registry';
 import { APPS_DIR } from '../lib/path';
-import type { Perm } from '../kernel/privacy';
+import { forgetApp, type Perm } from '../kernel/privacy';
+import { dropAppData } from '../kernel/appdata';
+import { useSettings } from '../kernel/settings';
+import { wm } from '../kernel/windows';
 
 const VALID_PERMS: Perm[] = ['notifications', 'clipboard', 'files', 'storage', 'camera', 'microphone', 'location'];
 
@@ -13,13 +16,14 @@ export function validateManifest(raw: unknown): ExtManifest {
   if (!m.html || typeof m.html !== 'string') throw new Error('Manifest needs an "html" string');
   const permissions = (Array.isArray(m.permissions) ? m.permissions : []).filter((p): p is Perm => VALID_PERMS.includes(p as Perm));
   return {
-    id: m.id, name: m.name.slice(0, 40), description: m.description?.slice(0, 200), author: m.author?.slice(0, 60), version: m.version?.slice(0, 20),
+    id: m.id, name: m.name.trim().slice(0, 40) || m.id, description: text(m.description, 200), author: text(m.author, 60), version: text(m.version, 20),
     icon: typeof m.icon === 'string' && m.icon ? [...m.icon].slice(0, 2).join('') : '🧩',
     color: typeof m.color === 'string' && /^#[0-9a-f]{3,8}$/i.test(m.color) ? m.color : '#6366f1',
     permissions, width: clamp(m.width, 320, 1600, 720), height: clamp(m.height, 240, 1200, 520), html: m.html, builtin: m.builtin,
   };
 }
 
+const text = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : undefined);
 const clamp = (v: unknown, lo: number, hi: number, d: number) => (typeof v === 'number' && isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d);
 
 const pathFor = (id: string) => `${APPS_DIR}/${id}.aetherapp`;
@@ -46,7 +50,14 @@ export async function installApp(manifest: ExtManifest) {
   return m;
 }
 
+/** Remove an app and everything it left behind: windows, private storage, permissions, dock pin. */
 export async function uninstallApp(id: string) {
+  const appId = `ext:${id}`;
+  wm.appWindows(appId).forEach((w) => wm.close(w.id, true));
+  dropAppData(`ext.${id}`);
+  forgetApp(appId);
+  const { pinned, set } = useSettings.getState();
+  if (pinned.includes(appId)) set({ pinned: pinned.filter((p) => p !== appId) });
   await vfs.deletePermanent([pathFor(id), `/System/AppData/ext.${id}.json`]);
   useExtApps.setState((s) => {
     const { [id]: _gone, ...rest } = s.apps;

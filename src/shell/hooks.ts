@@ -3,6 +3,7 @@ import { useWindows, wm, WORKSPACES } from '../kernel/windows';
 import { useSettings } from '../kernel/settings';
 import { session, useSession } from '../kernel/session';
 import { shell, useShell } from './store';
+import { useDialogs } from '../kernel/dialog';
 
 function isEditable(t: EventTarget | null) {
   const el = t as HTMLElement | null;
@@ -15,6 +16,11 @@ export function useShortcuts() {
     const down = (e: KeyboardEvent) => {
       const s = useWindows.getState();
       const active = s.activeId;
+      if (useDialogs.getState().stack.length) {
+        // A question is on screen: don't move or close what it's asking about. Locking always works.
+        if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'l') { e.preventDefault(); void session.lock(); }
+        return;
+      }
       // Spotlight
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k' && !isEditable(e.target)) { e.preventDefault(); shell.open('spotlight'); return; }
       if (e.altKey && e.code === 'Space') { e.preventDefault(); shell.open('spotlight'); return; }
@@ -52,7 +58,7 @@ export function useShortcuts() {
       else if (k === 'l') void session.lock();
       else if (k === 'n') shell.open('center');
       else if (k === 'a') shell.open('launchpad');
-      else if (k === 't') wm.open('terminal', undefined, { newWindow: true });
+      else if (k === 't') wm.open('terminal');
       else if (k === 'e') wm.open('files');
       else if (e.key === '/' || e.key === '?') shell.open('shortcuts');
       else if (e.key === ',') wm.open('settings');
@@ -90,6 +96,9 @@ export function useAutoLock() {
     if (mode === 'guest') return;
     let last = Date.now();
     const bump = () => { last = Date.now(); };
+    // Input inside sandboxed apps isn't visible to us, but they report that it happened.
+    const frame = (e: MessageEvent) => { if (e.data?.__aether === true && e.data.method === 'activity') bump(); };
+    window.addEventListener('message', frame);
     const events = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'];
     events.forEach((ev) => window.addEventListener(ev, bump, { passive: true }));
     const id = minutes > 0 ? setInterval(() => { if (Date.now() - last > minutes * 60_000) void session.lock(`Locked automatically after ${minutes} minute${minutes > 1 ? 's' : ''} of inactivity.`); }, 5000) : null;
@@ -97,6 +106,7 @@ export function useAutoLock() {
     document.addEventListener('visibilitychange', vis);
     return () => {
       events.forEach((ev) => window.removeEventListener(ev, bump));
+      window.removeEventListener('message', frame);
       if (id) clearInterval(id);
       document.removeEventListener('visibilitychange', vis);
     };

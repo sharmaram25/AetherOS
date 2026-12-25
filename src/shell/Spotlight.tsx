@@ -134,11 +134,11 @@ export function Spotlight() {
   const current = results[sel];
 
   return (
-    <div className="fixed inset-0 z-[70] flex justify-center pt-[14vh]" onMouseDown={(e) => e.target === e.currentTarget && shell.close()}>
+    <div className="fixed inset-0 z-[70] flex justify-center pt-[calc(var(--vh)*14)]" onMouseDown={(e) => e.target === e.currentTarget && shell.close()}>
       <motion.div
         initial={{ opacity: 0, scale: 0.96, y: -10 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }}
         transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
-        className="w-[640px] max-w-[92vw] h-fit max-h-[62vh] flex flex-col glass rounded-2xl border border-line-strong shadow-[0_30px_90px_-10px_rgba(0,0,0,0.6)] overflow-hidden"
+        className="w-[640px] max-w-[calc(var(--vw)*94)] h-fit max-h-[calc(var(--vh)*62)] flex flex-col glass rounded-2xl border border-line-strong shadow-[0_30px_90px_-10px_rgba(0,0,0,0.6)] overflow-hidden"
       >
         <div className="flex items-center gap-3 px-4 h-14 border-b border-line">
           <Search size={19} className="text-muted shrink-0" />

@@ -1,8 +1,9 @@
-import React, { createContext, forwardRef, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { createContext, forwardRef, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { Check, ChevronRight, Loader2, type LucideIcon } from 'lucide-react';
 import type { AppDef } from '../kernel/registry';
 import type { Win } from '../kernel/windows';
+import { at, display, rectOf } from '../lib/display';
 
 export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
 
@@ -46,7 +47,8 @@ export const IconButton = forwardRef<HTMLButtonElement, IconBtnProps>(function I
       ref={ref}
       title={label}
       aria-label={label}
-      className={cx('inline-flex items-center justify-center rounded-lg w-8 h-8 transition-colors disabled:opacity-40 disabled:pointer-events-none',
+      aria-pressed={active}
+      className={cx('inline-flex items-center justify-center rounded-lg w-8 h-8 transition-all duration-150 active:scale-[0.92] disabled:opacity-40 disabled:pointer-events-none',
         active ? 'bg-accent/15 text-accent' : 'text-muted hover:text-fg hover:bg-hover', className)}
       {...rest}
     >
@@ -91,10 +93,16 @@ export function Select({ value, onChange, options, className }: { value: string;
   );
 }
 
-export function Switch({ checked, onChange, disabled }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+/** The title of the settings row a control sits in, so a switch can be announced by name. */
+const RowTitle = createContext<string | undefined>(undefined);
+
+export function Switch({ checked, onChange, disabled, label }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; label?: string }) {
+  const row = useContext(RowTitle);
   return (
     <button
       role="switch"
+      aria-label={label}
+      aria-labelledby={label ? undefined : row}
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
@@ -105,11 +113,11 @@ export function Switch({ checked, onChange, disabled }: { checked: boolean; onCh
   );
 }
 
-export function Slider({ value, min, max, step = 1, onChange, className }: { value: number; min: number; max: number; step?: number; onChange: (v: number) => void; className?: string }) {
+export function Slider({ value, min, max, step = 1, onChange, className, label }: { value: number; min: number; max: number; step?: number; onChange: (v: number) => void; className?: string; label?: string }) {
   const fill = ((value - min) / (max - min)) * 100;
   return (
     <input
-      type="range" min={min} max={max} step={step} value={value}
+      type="range" aria-label={label} min={min} max={max} step={step} value={value}
       onChange={(e) => onChange(Number(e.target.value))}
       className={cx('aether-range w-full', className)}
       style={{ ['--fill' as string]: `${fill}%` }}
@@ -119,12 +127,15 @@ export function Slider({ value, min, max, step = 1, onChange, className }: { val
 
 export function Segmented<T extends string>({ value, onChange, options, size = 'md', className }: { value: T; onChange: (v: T) => void; options: { value: T; label: React.ReactNode; icon?: LucideIcon }[]; size?: 'sm' | 'md'; className?: string }) {
   return (
-    <div className={cx('inline-flex p-0.5 rounded-lg bg-hover border border-line', className)}>
+    <div role="group" className={cx('inline-flex p-0.5 rounded-lg bg-hover border border-line', className)}>
       {options.map((o) => (
         <button
           key={o.value}
+          aria-pressed={value === o.value}
+          aria-label={o.label ? undefined : o.value}
+          title={o.label ? undefined : o.value.replace(/^./, (c) => c.toUpperCase())}
           onClick={() => onChange(o.value)}
-          className={cx('inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-all flex-1',
+          className={cx('inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-all flex-1 whitespace-nowrap',
             size === 'sm' ? 'h-6 px-2 text-[11.5px]' : 'h-7 px-3 text-[12.5px]',
             value === o.value ? 'bg-elevated text-fg shadow-sm' : 'text-muted hover:text-fg')}
         >
@@ -206,14 +217,15 @@ export function Card({ children, className }: { children: React.ReactNode; class
 }
 
 export function Row({ title, desc, children, icon: Icon }: { title: React.ReactNode; desc?: React.ReactNode; children?: React.ReactNode; icon?: LucideIcon }) {
+  const id = useId();
   return (
-    <div className="flex items-center gap-4 px-4 py-3 border-b border-line last:border-0 min-h-[52px]">
+    <div className="flex items-center gap-4 @max-lg/app:flex-wrap @max-lg/app:gap-y-2.5 px-4 py-3 border-b border-line last:border-0 min-h-[52px]">
       {Icon && <Icon size={17} className="text-muted shrink-0" />}
-      <div className="flex-1 min-w-0">
-        <div className="text-[13px] font-medium">{title}</div>
+      <div className="flex-1 min-w-0 @max-lg/app:min-w-[150px]">
+        <div id={id} className="text-[13px] font-medium">{title}</div>
         {desc && <div className="text-[12px] text-muted mt-0.5">{desc}</div>}
       </div>
-      {children && <div className="shrink-0 flex items-center gap-2">{children}</div>}
+      {children && <RowTitle value={id}><div className="shrink-0 max-w-full flex items-center gap-2 @max-lg/app:flex-wrap">{children}</div></RowTitle>}
     </div>
   );
 }
@@ -245,94 +257,160 @@ export function AppGlyph({ app, size = 40, className }: { app: Pick<AppDef, 'ico
 
 /* ---------- Menus ---------- */
 export type MenuItem =
-  | { label: string; icon?: LucideIcon; shortcut?: string; onClick?: () => void; danger?: boolean; disabled?: boolean; checked?: boolean; submenu?: MenuItem[] }
+  | { label: string; icon?: LucideIcon; shortcut?: string; onClick?: () => void; danger?: boolean; disabled?: boolean; checked?: boolean; color?: string; submenu?: MenuItem[] }
   | { separator: true }
   | { header: string };
 
-interface MenuState { open: boolean; x: number; y: number; items: MenuItem[]; minWidth?: number }
+/** Something the menu belongs to and must not cover; `side` is the screen edge it sits against. */
+interface MenuAnchor { rect: DOMRect; side: 'bottom' | 'left' | 'right' }
+interface MenuState { open: boolean; x: number; y: number; items: MenuItem[]; minWidth?: number; anchor?: MenuAnchor }
 export const useMenu = create<MenuState>(() => ({ open: false, x: 0, y: 0, items: [] }));
 
 export function openMenu(e: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void }, items: MenuItem[], minWidth?: number) {
   e.preventDefault?.();
   e.stopPropagation?.();
-  useMenu.setState({ open: true, x: e.clientX, y: e.clientY, items, minWidth });
+  useMenu.setState({ open: true, ...at(e), items, minWidth, anchor: undefined });
+}
+export function openMenuBeside(e: React.MouseEvent, items: MenuItem[], el: Element, side: MenuAnchor['side']) {
+  openMenu(e, items);
+  useMenu.setState({ anchor: { rect: rectOf(el), side } });
 }
 export function openMenuAt(el: HTMLElement, items: MenuItem[], align: 'left' | 'right' = 'left') {
-  const r = el.getBoundingClientRect();
-  useMenu.setState({ open: true, x: align === 'left' ? r.left : r.right - 220, y: r.bottom + 4, items, minWidth: Math.max(r.width, 200) });
+  const r = rectOf(el);
+  useMenu.setState({ open: true, x: align === 'left' ? r.left : r.right - 220, y: r.bottom + 4, items, minWidth: Math.max(r.width, 200), anchor: undefined });
 }
 export const closeMenu = () => useMenu.setState({ open: false });
 
-function MenuList({ items, x, y, minWidth, onClose, depth = 0 }: { items: MenuItem[]; x: number; y: number; minWidth?: number; onClose: () => void; depth?: number }) {
+interface MenuListProps {
+  items: MenuItem[]; x: number; y: number; minWidth?: number; onClose: () => void; depth?: number;
+  /** Highlight the first entry straight away (opened from the keyboard). */
+  startFocused?: boolean;
+  /** Only the deepest menu being navigated listens to the keyboard. */
+  listening: boolean;
+  onBack?: () => void;
+  onPointerInside?: () => void;
+  parentWidth?: number;
+  anchor?: MenuAnchor;
+}
+
+const SUBMENU_GRACE = 180; // ms: lets the pointer cut diagonally across items toward a submenu
+
+function MenuList({ items, x, y, minWidth, onClose, depth = 0, startFocused, listening, onBack, onPointerInside, parentWidth, anchor }: MenuListProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x, y });
-  const [sub, setSub] = useState<{ index: number; x: number; y: number } | null>(null);
-  const [hi, setHi] = useState(-1);
+  const actionable = items.map((it, i) => ('label' in it && !it.disabled ? i : -1)).filter((i) => i >= 0);
+  const [hi, setHi] = useState(startFocused ? actionable[0] ?? -1 : -1);
+  const [sub, setSub] = useState<{ index: number; x: number; y: number; keyboard: boolean } | null>(null);
+  const grace = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typed = useRef({ text: '', at: 0 });
 
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const r = el.getBoundingClientRect();
+    // offsetWidth/Height ignore the scale of the opening animation, unlike getBoundingClientRect.
+    const w = el.offsetWidth, h = el.offsetHeight;
     let nx = x, ny = y;
-    if (nx + r.width > window.innerWidth - 6) nx = depth ? x - r.width - (minWidth ?? 200) - 4 : window.innerWidth - r.width - 6;
-    if (ny + r.height > window.innerHeight - 6) ny = Math.max(6, window.innerHeight - r.height - 6);
-    setPos({ x: Math.max(6, nx), y: ny });
-  }, [x, y, depth, minWidth]);
+    if (anchor) {
+      const { rect: r, side } = anchor;
+      nx = side === 'bottom' ? r.left + r.width / 2 - w / 2 : side === 'left' ? r.right + 12 : r.left - w - 12;
+      ny = side === 'bottom' ? r.top - h - 12 : r.top + r.height / 2 - h / 2;
+    }
+    if (nx + w > display().w - 6) nx = depth ? x - w - (parentWidth ?? 200) - 8 : display().w - w - 6;
+    if (ny + h > display().h - 6) ny = display().h - h - 6;
+    setPos({ x: Math.max(6, nx), y: Math.max(6, ny) });
+  }, [x, y, depth, minWidth, parentWidth, anchor]);
 
-  const actionable = items.map((it, i) => ('label' in it && !it.disabled ? i : -1)).filter((i) => i >= 0);
+  const cancelGrace = () => { if (grace.current) { clearTimeout(grace.current); grace.current = null; } };
+  useEffect(() => cancelGrace, []);
+
+  const openSub = (i: number, keyboard: boolean) => {
+    const el = ref.current?.querySelector(`[data-i="${i}"]`), r = el && rectOf(el);
+    if (r) setSub({ index: i, x: r.right + 4, y: r.top - 4, keyboard });
+  };
+  const hover = (i: number) => {
+    onPointerInside?.();
+    const apply = () => {
+      setHi(i);
+      const it = items[i];
+      if ('label' in it && it.submenu && !it.disabled) openSub(i, false); else setSub(null);
+    };
+    cancelGrace();
+    if (sub && sub.index !== i) grace.current = setTimeout(apply, SUBMENU_GRACE);
+    else apply();
+  };
+  const activate = (i: number, keyboard = false) => {
+    const it = items[i];
+    if (!it || !('label' in it) || it.disabled) return;
+    if (it.submenu) { openSub(i, keyboard); return; }
+    onClose();
+    it.onClick?.();
+  };
 
   useEffect(() => {
-    if (depth) return;
+    if (!listening || sub?.keyboard) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { onClose(); return; }
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        const idx = actionable.indexOf(hi);
-        const next = e.key === 'ArrowDown' ? actionable[(idx + 1) % actionable.length] : actionable[(idx - 1 + actionable.length) % actionable.length];
-        setHi(next ?? -1);
-      }
-      if (e.key === 'Enter' && hi >= 0) {
-        const it = items[hi];
-        if ('label' in it && it.onClick) { onClose(); it.onClick(); }
+      if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) { onClose(); return; } // a shortcut: let it through
+      // While a menu is open it owns the keyboard; nothing should reach the app underneath.
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const at = actionable.indexOf(hi), n = actionable.length;
+      if (e.key === 'Escape') { if (onBack) onBack(); else onClose(); }
+      else if (e.key === 'Tab') onClose();
+      else if (e.key === 'ArrowDown') { setSub(null); setHi(actionable[(at + 1) % n] ?? -1); }
+      else if (e.key === 'ArrowUp') { setSub(null); setHi(actionable[at <= 0 ? n - 1 : at - 1] ?? -1); }
+      else if (e.key === 'Home') setHi(actionable[0] ?? -1);
+      else if (e.key === 'End') setHi(actionable[n - 1] ?? -1);
+      else if (e.key === 'ArrowRight') { const it = items[hi]; if (it && 'label' in it && it.submenu) openSub(hi, true); }
+      else if (e.key === 'ArrowLeft') onBack?.();
+      else if (e.key === 'Enter' || e.key === ' ') { if (hi >= 0) activate(hi, true); }
+      else if (e.key.length === 1) {
+        // Type to jump to an item.
+        const now = Date.now();
+        typed.current = { text: (now - typed.current.at < 700 ? typed.current.text : '') + e.key.toLowerCase(), at: now };
+        const hit = actionable.find((i) => (items[i] as { label: string }).label.toLowerCase().startsWith(typed.current.text));
+        if (hit !== undefined) { setSub(null); setHi(hit); }
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   });
 
+  const submenu = sub && (items[sub.index] as { submenu?: MenuItem[] } | undefined)?.submenu;
   return (
     <>
       <div
         ref={ref}
-        className="fixed z-[100000] glass rounded-xl border border-line-strong shadow-2xl shadow-black/30 p-1 animate-pop text-[13px]"
-        style={{ left: pos.x, top: pos.y, minWidth: minWidth ?? 200 }}
+        role="menu"
+        data-menu
+        className="fixed z-[100000] glass rounded-xl border border-line-strong shadow-2xl shadow-black/30 p-1 animate-pop text-[13px] max-w-[380px] overflow-y-auto"
+        style={{ left: pos.x, top: pos.y, minWidth: minWidth ?? 200, maxHeight: 'calc(var(--vh)*100 - 12px)' }}
         onContextMenu={(e) => e.preventDefault()}
+        onMouseDown={(e) => e.preventDefault()} // focus stays where it was in the app
+        onPointerEnter={onPointerInside}
       >
         {items.map((it, i) => {
-          if ('separator' in it) return <div key={i} className="h-px bg-line my-1 mx-1.5" />;
+          if ('separator' in it) return <div key={i} role="separator" className="h-px bg-line my-1 mx-1.5" />;
           if ('header' in it) return <div key={i} className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold text-faint uppercase tracking-wide">{it.header}</div>;
           const Icon = it.icon;
           return (
             <button
               key={i}
+              data-i={i}
+              role={it.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+              aria-checked={it.checked}
+              aria-haspopup={it.submenu ? 'menu' : undefined}
+              aria-expanded={it.submenu ? sub?.index === i : undefined}
+              tabIndex={-1}
               disabled={it.disabled}
-              onMouseEnter={(e) => {
-                setHi(i);
-                if (it.submenu) {
-                  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                  setSub({ index: i, x: r.right + 4, y: r.top - 4 });
-                } else setSub(null);
-              }}
-              onClick={() => {
-                if (it.submenu) return;
-                onClose();
-                it.onClick?.();
-              }}
-              className={cx('w-full flex items-center gap-2.5 h-[30px] px-2.5 rounded-lg text-left transition-colors disabled:opacity-40',
+              onMouseEnter={() => hover(i)}
+              onMouseLeave={() => { if (!sub) setHi(-1); }}
+              onClick={() => { cancelGrace(); activate(i); }}
+              className={cx('w-full flex items-center gap-2.5 h-[30px] px-2.5 rounded-lg text-left disabled:opacity-40',
                 hi === i ? (it.danger ? 'bg-danger text-white' : 'bg-accent text-accent-fg') : it.danger ? 'text-danger' : 'text-fg')}
             >
               <span className="w-4 flex items-center justify-center shrink-0">
-                {it.checked ? <Check size={14} /> : Icon ? <Icon size={14} className={hi === i ? '' : 'opacity-70'} /> : null}
+                {it.checked ? <Check size={14} /> : it.color ? <span className="w-3 h-3 rounded-full" style={{ background: it.color }} /> : Icon ? <Icon size={14} className={hi === i ? '' : 'opacity-70'} /> : null}
               </span>
               <span className="flex-1 truncate">{it.label}</span>
               {it.shortcut && <span className={cx('text-[11px] ml-4', hi === i ? 'opacity-80' : 'text-faint')}>{it.shortcut}</span>}
@@ -341,26 +419,30 @@ function MenuList({ items, x, y, minWidth, onClose, depth = 0 }: { items: MenuIt
           );
         })}
       </div>
-      {sub && (items[sub.index] as { submenu?: MenuItem[] }).submenu && (
-        <MenuList items={(items[sub.index] as { submenu: MenuItem[] }).submenu} x={sub.x} y={sub.y} onClose={onClose} depth={depth + 1} minWidth={180} />
+      {sub && submenu && (
+        <MenuList
+          key={sub.index} items={submenu} x={sub.x} y={sub.y} onClose={onClose} depth={depth + 1} minWidth={180}
+          startFocused={sub.keyboard} listening={listening && sub.keyboard}
+          onBack={() => setSub(null)} onPointerInside={cancelGrace} parentWidth={ref.current?.offsetWidth}
+        />
       )}
     </>
   );
 }
 
 export function MenuHost() {
-  const { open, x, y, items, minWidth } = useMenu();
+  const { open, x, y, items, minWidth, anchor } = useMenu();
   useEffect(() => {
     if (!open) return;
     const close = () => closeMenu();
+    function onDown(e: PointerEvent) {
+      if (!(e.target as HTMLElement).closest?.('[data-menu]')) close();
+    }
     const t = setTimeout(() => {
       window.addEventListener('pointerdown', onDown, true);
       window.addEventListener('blur', close);
       window.addEventListener('resize', close);
     });
-    function onDown(e: PointerEvent) {
-      if (!(e.target as HTMLElement).closest('.animate-pop')) close();
-    }
     return () => {
       clearTimeout(t);
       window.removeEventListener('pointerdown', onDown, true);
@@ -369,7 +451,53 @@ export function MenuHost() {
     };
   }, [open]);
   if (!open) return null;
-  return <MenuList key={`${x}:${y}`} items={items} x={x} y={y} minWidth={minWidth} onClose={closeMenu} />;
+  return <MenuList key={`${x}:${y}`} items={items} x={x} y={y} minWidth={minWidth} anchor={anchor} onClose={closeMenu} listening />;
+}
+
+/* ---------- Inline rename ---------- */
+
+/** Rename in place: Enter or clicking away commits, Escape cancels, invalid names explain why. */
+export function InlineRename({ value, validate, onDone, className, selectStem = true }: {
+  value: string; validate?: (v: string) => string | null; onDone: (v: string | null) => void; className?: string; selectStem?: boolean;
+}) {
+  const [v, setV] = useState(value);
+  const ref = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  const err = v.trim() === value ? null : validate?.(v.trim()) ?? null;
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    el.focus({ preventScroll: true });
+    const dot = value.lastIndexOf('.');
+    el.setSelectionRange(0, selectStem && dot > 0 ? dot : value.length);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const finish = (next: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(next && next !== value ? next : null);
+  };
+  return (
+    <span className="relative block w-full">
+      <input
+        ref={ref}
+        value={v}
+        aria-label="New name"
+        aria-invalid={!!err}
+        onChange={(e) => setV(e.target.value)}
+        onBlur={() => finish(err ? null : v.trim())}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter' && !err) { e.preventDefault(); finish(v.trim()); }
+          else if (e.key === 'Escape') { e.preventDefault(); finish(null); }
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        className={cx('w-full rounded-md bg-elevated text-fg border px-1.5 py-0.5 text-[12px] outline-none ring-3', err ? 'border-danger ring-danger/20' : 'border-accent ring-accent/20', className)}
+      />
+      {err && <span className="absolute left-0 top-full mt-1 z-20 px-2 py-1 rounded-md bg-danger text-white text-[11px] whitespace-nowrap shadow-lg pointer-events-none">{err}</span>}
+    </span>
+  );
 }
 
 /* ---------- Hooks ---------- */

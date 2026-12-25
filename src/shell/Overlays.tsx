@@ -1,6 +1,7 @@
+import { VERSION_SHORT } from '../lib/version';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Search, X, ShieldCheck, Cpu, HardDrive, User } from 'lucide-react';
+import { Search, X, ShieldCheck, Cpu, HardDrive, User, Pin, PinOff, Plus } from 'lucide-react';
 import { allApps, getApp, type AppCategory } from '../kernel/registry';
 import { useWindows, wm } from '../kernel/windows';
 import { useSession } from '../kernel/session';
@@ -8,7 +9,8 @@ import { vfs } from '../kernel/vfs';
 import { formatBytes } from '../lib/mime';
 import { fuzzy } from '../lib/calc';
 import { shell } from './store';
-import { AppGlyph, Kbd, cx, Input } from '../ui';
+import { AppGlyph, Kbd, cx, Input, openMenu } from '../ui';
+import { useSettings } from '../kernel/settings';
 import { Logo } from './Logo';
 
 /* ---------- Launchpad ---------- */
@@ -66,11 +68,17 @@ export function Launchpad() {
   );
 }
 
+function pinMenu(e: React.MouseEvent, id: string) {
+  const { pinned, set } = useSettings.getState();
+  const on = pinned.includes(id);
+  openMenu(e, [{ label: 'New window', icon: Plus, onClick: () => { shell.close(); wm.open(id); } }, { label: on ? 'Unpin from dock' : 'Keep in dock', icon: on ? PinOff : Pin, onClick: () => set({ pinned: on ? pinned.filter((p) => p !== id) : [...pinned, id] }) }]);
+}
+
 function Grid({ apps, sel = -1, onOpen }: { apps: ReturnType<typeof allApps>; sel?: number; onOpen: (id: string) => void }) {
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-y-6">
       {apps.map((a, i) => (
-        <button key={a.id} onClick={() => onOpen(a.id)} className={cx('flex flex-col items-center gap-2 group rounded-2xl py-2', i === sel && 'bg-white/10')}>
+        <button key={a.id} onClick={() => onOpen(a.id)} onContextMenu={(e) => pinMenu(e, a.id)} className={cx('flex flex-col items-center gap-2 group rounded-2xl py-2', i === sel && 'bg-white/10')}>
           <div className="transition-transform group-hover:scale-110 group-active:scale-95"><AppGlyph app={a} size={64} /></div>
           <span className="text-[12.5px] text-white font-medium text-center px-1 drop-shadow">{a.name}</span>
         </button>
@@ -87,7 +95,7 @@ export function Switcher() {
   const idx = ((sw.index % list.length) + list.length) % list.length;
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center pointer-events-none">
-      <div className="glass rounded-3xl border border-line-strong shadow-2xl p-4 flex gap-3 max-w-[90vw] overflow-hidden animate-pop">
+      <div className="glass rounded-3xl border border-line-strong shadow-2xl p-4 flex gap-3 max-w-[calc(var(--vw)*92)] overflow-hidden animate-pop">
         {list.map((w, i) => {
           const app = getApp(w.appId)!;
           return (
@@ -119,7 +127,7 @@ export function ShortcutsHelp() {
   }, []);
   return (
     <motion.div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/30 backdrop-blur-sm" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={(e) => e.target === e.currentTarget && shell.close()}>
-      <motion.div initial={{ scale: 0.96 }} animate={{ scale: 1 }} className="w-[760px] max-w-[94vw] glass rounded-2xl border border-line-strong shadow-2xl p-6">
+      <motion.div initial={{ scale: 0.96 }} animate={{ scale: 1 }} className="w-[760px] max-w-[calc(var(--vw)*94)] glass rounded-2xl border border-line-strong shadow-2xl p-6">
         <div className="flex items-center justify-between mb-5">
           <div className="text-[18px] font-semibold">Keyboard shortcuts</div>
           <button onClick={() => shell.close()} className="w-8 h-8 rounded-lg hover:bg-hover flex items-center justify-center text-muted"><X size={16} /></button>
@@ -153,7 +161,7 @@ export function About() {
         <button onClick={() => shell.close()} className="absolute top-3 right-3 w-8 h-8 rounded-lg hover:bg-hover flex items-center justify-center text-muted"><X size={16} /></button>
         <div className="flex justify-center"><Logo size={72} glow /></div>
         <div className="mt-4 text-[24px] font-semibold tracking-tight">AetherOS</div>
-        <div className="text-muted text-[13px]">Version 2.0 · “Halcyon”</div>
+        <div className="text-muted text-[13px]">Version {VERSION_SHORT} · “Halcyon”</div>
         <div className="mt-6 space-y-2 text-left text-[12.5px]">
           <InfoRow icon={ShieldCheck} k="Encryption" v={mode === 'guest' ? 'RAM only (guest)' : `AES-256-GCM · ${mode === 'passphrase' ? 'PBKDF2 600k' : 'device key'}`} />
           <InfoRow icon={HardDrive} k="Storage" v={`${u.files} files · ${formatBytes(u.bytes)}`} />

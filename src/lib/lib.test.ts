@@ -17,7 +17,7 @@ describe('TOTP (RFC 6238 Appendix B, SHA-1)', () => {
   });
   it('decodes base32 and otpauth URIs', () => {
     expect(new TextDecoder().decode(base32Decode(secret))).toBe('12345678901234567890');
-    expect(parseOtpauth('otpauth://totp/ACME:alice?secret=ABC&issuer=ACME')).toEqual({ secret: 'ABC', issuer: 'ACME', account: 'alice' });
+    expect(parseOtpauth('otpauth://totp/ACME:alice?secret=ABC&issuer=ACME')).toEqual({ secret: 'ABC', issuer: 'ACME', account: 'alice', algorithm: 'SHA-1', digits: 6, period: 30 });
   });
 });
 

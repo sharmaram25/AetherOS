@@ -1,9 +1,10 @@
-import { memo } from 'react';
+import { memo, useId, useRef } from 'react';
 import { FileText, FileCode2, Music, Video, Sheet, FileArchive, Lock, Calendar, File, Puzzle, Star, FileType2 } from 'lucide-react';
-import { vfs, type FsNode } from '../kernel/vfs';
+import type { FsNode } from '../kernel/vfs';
 import { kindOf, type FileKind } from '../lib/mime';
 import { extname, TRASH, HOME } from '../lib/path';
-import { useObjectUrl } from '../ui';
+import { shortName, type Bar } from '../lib/docshape';
+import { useDocShape, useThumb } from './thumbs';
 
 const KIND_STYLE: Record<FileKind, { icon: typeof File; color: string }> = {
   folder: { icon: File, color: '#38bdf8' },
@@ -43,31 +44,54 @@ const SPECIAL: Record<string, string> = {
 };
 
 function Thumb({ node, size }: { node: FsNode; size: number }) {
-  const url = useObjectUrl(node.size < 4_000_000 ? () => vfs.objectUrl(node.path) : null, [node.path, node.modified]);
-  if (!url) return <DocGlyph node={node} size={size} kind="image" />;
+  const ref = useRef<HTMLDivElement>(null);
+  const url = useThumb(node, ref);
   return (
-    <div className="rounded-lg overflow-hidden bg-white/10 shadow-[0_3px_8px_rgba(0,0,0,0.35)] ring-2 ring-white/80" style={{ width: size * 0.92, height: size * 0.72 }}>
-      <img src={url} className="w-full h-full object-cover" draggable={false} alt="" />
+    <div ref={ref} className="flex items-center justify-center" style={{ width: size, height: size }}>
+      {url ? (
+        <div className="overflow-hidden bg-white shadow-[0_3px_8px_rgba(0,0,0,0.35)] ring-white animate-fade-in" style={{ width: size * 0.92, height: size * 0.74, borderRadius: Math.max(2, size * 0.09), '--tw-ring-shadow': `0 0 0 ${Math.max(1, size * 0.04)}px #fff` } as React.CSSProperties}>
+          <img src={url} className="w-full h-full object-cover" draggable={false} alt="" />
+        </div>
+      ) : <DocGlyph node={node} size={size * 0.92} kind="image" />}
     </div>
   );
 }
 
+/** A sheet of paper showing the outline of what's written on it, with its type on a tag. */
 function DocGlyph({ node, size, kind }: { node: FsNode; size: number; kind: FileKind }) {
-  const st = KIND_STYLE[kind];
-  const Icon = st.icon;
-  const ext = extname(node.name).slice(0, 4).toUpperCase();
+  const { icon: Icon, color } = KIND_STYLE[kind];
+  const id = useId();
+  const ext = extname(node.name).slice(0, 5).toUpperCase();
+  const large = size >= 36;
+  const bars = useDocShape(node, large);
+  const tone: Record<Bar['tone'], string> = { title: '#27304a', text: '#a9b3c9', faint: '#d3d9e6', accent: color, code1: color, code2: '#a9b3c9' };
+  const tag = Math.max(15, ext.length * 5.6 + 6);
   return (
-    <div className="relative drop-shadow-[0_3px_6px_rgba(0,0,0,0.3)]" style={{ width: size * 0.78, height: size }}>
-      <svg viewBox="0 0 48 62" className="absolute inset-0 w-full h-full">
-        <path d="M4 4a4 4 0 0 1 4-4h24l12 12v46a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V4Z" fill="#fbfcff" />
-        <path d="M32 0v8a4 4 0 0 0 4 4h8" fill="#dfe4ee" />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center gap-0.5 pt-1">
-        <Icon size={size * 0.34} style={{ color: st.color }} strokeWidth={2} />
-        {ext && <span className="font-bold tracking-wide" style={{ fontSize: Math.max(7, size * 0.14), color: st.color }}>{ext}</span>}
-      </div>
-    </div>
+    <svg width={size * 0.78} height={size} viewBox="0 0 48 62" className="overflow-visible drop-shadow-[0_3px_5px_rgba(0,0,0,0.32)]" aria-hidden>
+      <defs>
+        <linearGradient id={`${id}p`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#ffffff" /><stop offset="1" stopColor="#e9edf6" /></linearGradient>
+        <linearGradient id={`${id}f`} x1="0" y1="1" x2="1" y2="0"><stop offset="0" stopColor="#ffffff" /><stop offset="1" stopColor="#b9c3d8" /></linearGradient>
+      </defs>
+      <path d="M2 6a5 5 0 0 1 5-5h25l14 14v41a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5V6Z" fill={`url(#${id}p)`} />
+      <path d="M32 1v9a5 5 0 0 0 5 5h9Z" fill="#8a96b3" opacity="0.28" transform="translate(-0.8 1.2)" />
+      <path d="M32 1v9a5 5 0 0 0 5 5h9Z" fill={`url(#${id}f)`} />
+      {bars.length
+        ? bars.map((b, i) => <rect key={i} x={b.x} y={b.y} width={b.w} height={b.h} rx={b.h / 2} fill={tone[b.tone]} />)
+        : <Icon x={large && ext ? 13 : 10} y={large && ext ? 17 : 21} width={large && ext ? 22 : 28} height={large && ext ? 22 : 28} color={color} strokeWidth={2} />}
+      {large && ext && (
+        <>
+          <rect x="-2" y="46" width={tag} height="11" rx="3.4" fill={color} />
+          <text x={-2 + tag / 2} y="54.4" textAnchor="middle" fontSize="8.2" fontWeight="800" fill="#fff" fontFamily="var(--font-sans)" letterSpacing="0.2">{ext}</text>
+        </>
+      )}
+    </svg>
   );
+}
+
+/** A name under an icon: breaks between words, and long ones lose their middle rather than their end. */
+export function FileLabel({ name, full }: { name: string; full?: boolean }) {
+  const parts = (full ? name : shortName(name)).split(/(?<=[ _\-–])/);
+  return <>{parts.map((p, i) => <span key={i}>{p}<wbr /></span>)}</>;
 }
 
 export const FileIcon = memo(function FileIcon({ node, size = 48 }: { node: FsNode; size?: number }) {

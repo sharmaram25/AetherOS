@@ -70,8 +70,8 @@ function ShaderWall({ def, animate }: { def: WallpaperDef; animate: boolean }) {
     // Render at reduced resolution — it's a soft gradient, and this keeps GPU cost tiny.
     const scale = 0.5;
     const resize = () => {
-      canvas.width = Math.ceil(window.innerWidth * scale);
-      canvas.height = Math.ceil(window.innerHeight * scale);
+      canvas.width = Math.ceil(canvas.clientWidth * scale);
+      canvas.height = Math.ceil(canvas.clientHeight * scale);
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.uniform2f(uR, canvas.width, canvas.height);
     };

@@ -124,7 +124,10 @@ interface Lockout { count: number; until: number }
 
 export function getLockout(): Lockout {
   try {
-    return JSON.parse(localStorage.getItem(LOCKOUT_KEY) || '') as Lockout;
+    const l = JSON.parse(localStorage.getItem(LOCKOUT_KEY) || '') as Lockout;
+    if (!Number.isFinite(l.count) || !Number.isFinite(l.until)) return { count: 0, until: 0 };
+    // A clock change must not lock someone out for longer than the longest real delay.
+    return { count: l.count, until: Math.min(l.until, Date.now() + 300_000) };
   } catch {
     return { count: 0, until: 0 };
   }

@@ -21,8 +21,9 @@
 import { create } from 'zustand';
 import { randomId, utf8, fromUtf8 } from './crypto';
 import type { Backend, StoredIndex } from './vault';
-import { basename, dirname, extname, isInside, join, normalize, stem, TRASH, HOME, APPDATA } from '../lib/path';
+import { basename, dirname, extname, isInside, join, normalize, stem, validName, TRASH, HOME, APPDATA } from '../lib/path';
 import { mimeOf, isTextMime } from '../lib/mime';
+import { mergeData } from '../lib/merge';
 
 export interface FsVersion {
   blob: string;
@@ -99,6 +100,8 @@ let dirty = false;
 const doomed = new Set<string>();
 /** Blob ids written to storage but not yet linked into the index (protects them from GC). */
 const inflight = new Set<string>();
+/** While a transaction runs, nothing is committed: the index on disk stays exactly as it was. */
+let suspended = false;
 
 const get = () => useVfs.getState();
 
@@ -122,6 +125,7 @@ function discard(...ids: (string | undefined)[]) {
  */
 function persist(): Promise<void> {
   dirty = true;
+  if (suspended) return Promise.resolve();
   if (saveLoop) return saveLoop;
   saveLoop = (async () => {
     try {
@@ -163,6 +167,12 @@ function dirNode(path: string, t = now()): FsNode {
 }
 
 export class FsError extends Error {}
+/** The index references content that is no longer in storage. Never treat this as an empty file. */
+export class FsMissingError extends FsError {}
+
+/** Folders the system depends on: they can't be moved, renamed or deleted. */
+const ROOTS = ['/', HOME, TRASH, '/System', APPDATA, '/Applications'];
+export const isProtected = (path: string) => ROOTS.includes(normalize(path));
 
 function ensureParents(nodes: Record<string, FsNode>, path: string) {
   const parts = normalize(path).split('/').filter(Boolean);
@@ -211,6 +221,8 @@ function supersede(prev: FsNode, t: number): FsVersion[] | undefined {
   return kept;
 }
 
+const isReferenced = (blob: string) => Object.values(get().nodes).some((n) => n.blob === blob || n.versions?.some((v) => v.blob === blob));
+
 export interface FsckReport {
   files: number;
   blobs: number;
@@ -235,6 +247,25 @@ export interface BlobInspection {
   head: string;
 }
 
+async function sameContent(path: string, bytes: Uint8Array) {
+  if (vfs.stat(path)?.size !== bytes.byteLength) return false;
+  const cur = await vfs.readBytes(path).catch(() => null);
+  return !!cur && cur.byteLength === bytes.byteLength && cur.every((b, i) => b === bytes[i]);
+}
+
+/** Window layout and running timers describe *this* session; a backup's copy is meaningless here. */
+const EPHEMERAL = ['session.json', 'timers.json'];
+
+/** Merge a backup's passwords, tasks, events… into the current ones instead of shelving a copy. */
+async function mergeAppDataFile(path: string, bytes: Uint8Array | null) {
+  if (!bytes || EPHEMERAL.includes(basename(path))) return;
+  let incoming: unknown;
+  try { incoming = JSON.parse(fromUtf8(bytes)); } catch { return; }
+  let current: unknown;
+  try { current = JSON.parse(await vfs.readText(path)); } catch { await vfs.writeBytes(path, bytes, 'application/json'); return; }
+  await vfs.writeJSON(path, mergeData(current, incoming));
+}
+
 export const vfs = {
   async mount(backend: Backend, seed?: () => Promise<void>) {
     cache.clear();
@@ -244,7 +275,7 @@ export const vfs = {
     const idx = await backend.loadIndex();
     useVfs.setState({ backend, nodes: (idx?.nodes as Record<string, FsNode>) ?? {}, ready: false, saveError: null });
     const nodes = { ...get().nodes };
-    for (const p of ['/', HOME, TRASH, '/System', APPDATA, '/Applications']) if (!nodes[p]) nodes[p] = dirNode(p);
+    for (const p of ROOTS) if (!nodes[p]) nodes[p] = dirNode(p);
     useVfs.setState({ nodes });
     if (!idx && seed) await seed();
     await persist();
@@ -265,6 +296,7 @@ export const vfs = {
   detach() {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     dirty = false;
+    suspended = false;
     cache.clear();
     cacheBytes = 0;
     doomed.clear();
@@ -272,17 +304,55 @@ export const vfs = {
     useVfs.setState({ nodes: {}, ready: false, backend: null, saveError: null });
   },
 
-  async flush() {
+  /**
+   * Write any outstanding changes now. Resolves to `true` once everything is durable, or `false`
+   * if storage refused the write (see `saveError`), so callers can warn before discarding state.
+   */
+  async flush(): Promise<boolean> {
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
-      await persist();
+      dirty = true;
     }
     while (saveLoop) await saveLoop;
+    // Covers both fresh changes and ones left over from a failed save.
+    if (dirty && get().backend) await persist();
+    return !dirty;
   },
 
   /** True while there are index changes not yet durably written. */
-  pending: () => !!saveTimer || !!saveLoop,
+  pending: () => !!saveTimer || !!saveLoop || dirty,
+
+  /**
+   * Run a bulk change atomically. Nothing reaches the on-disk index until `fn` succeeds, so an
+   * error, a full disk or a closed tab half-way through leaves the vault exactly as it was.
+   */
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
+    if (suspended) throw new FsError('Another restore is already running');
+    if (!(await vfs.flush())) throw new FsError(get().saveError ?? 'Storage is not accepting changes');
+    const { backend, nodes: before } = get();
+    if (!backend) throw new FsError('File system is locked');
+    suspended = true;
+    try {
+      const result = await fn();
+      if (get().backend !== backend) throw new FsError('The session was locked before the change finished');
+      suspended = false;
+      if (!(await vfs.flush())) throw new FsError(get().saveError ?? 'The change could not be saved');
+      return result;
+    } catch (e) {
+      suspended = false;
+      if (get().backend === backend) {
+        const old = new Set(Object.values(before).flatMap(blobsOf));
+        // Drop content written by the failed transaction, and un-condemn everything it replaced.
+        for (const n of Object.values(get().nodes)) discard(...blobsOf(n).filter((b) => !old.has(b)));
+        old.forEach((b) => doomed.delete(b));
+        setNodes(before);
+      }
+      throw e;
+    } finally {
+      suspended = false;
+    }
+  },
 
   stat: (path: string): FsNode | undefined => get().nodes[normalize(path)],
   exists: (path: string) => !!get().nodes[normalize(path)],
@@ -312,7 +382,10 @@ export const vfs = {
     if (hit) return hit;
     const backend = get().backend;
     if (!backend) throw new FsError('File system is locked');
-    const data = (await backend.getBlob(node.blob)) ?? new Uint8Array();
+    const data = await backend.getBlob(node.blob);
+    // Returning "empty" here would let an editor autosave nothing over a file that can still be
+    // recovered from version history or a backup.
+    if (!data) throw new FsMissingError(`The contents of “${node.name}” are missing from storage`);
     cachePut(node.blob, data);
     return data;
   },
@@ -417,26 +490,34 @@ export const vfs = {
     const to = normalize(dest);
     if (from === to) return to;
     if (from === '/' || isInside(to, from)) throw new FsError('Cannot move a folder into itself');
+    if (isProtected(from)) throw new FsError(`“${basename(from)}” is a system folder and can't be moved`);
+    if (isProtected(to)) throw new FsError(`“${basename(to)}” is a system folder and can't be replaced`);
     const nodes = { ...get().nodes };
-    const node = nodes[from];
-    if (!node) throw new FsError(`No such file: ${from}`);
-    if (nodes[to] && !opts.overwrite) throw new FsError(`${basename(to)} already exists`);
-    if (nodes[to] && opts.overwrite) await vfs.deletePermanent([to]);
-    const fresh = { ...get().nodes };
-    ensureParents(fresh, to);
-    const t = now();
-    for (const p of [from, ...descendants(fresh, from)]) {
-      const n = fresh[p];
-      delete fresh[p];
-      const np = to + p.slice(from.length);
-      fresh[np] = { ...n, path: np, name: basename(np), ...(p === from ? { modified: t } : {}) };
+    if (!nodes[from]) throw new FsError(`No such file: ${from}`);
+    if (nodes[to]) {
+      if (!opts.overwrite) throw new FsError(`${basename(to)} already exists`);
+      if (isInside(from, to)) throw new FsError(`Can't replace “${basename(to)}” with something inside it`);
+      for (const q of [to, ...descendants(nodes, to)]) { discard(...blobsOf(nodes[q])); delete nodes[q]; }
     }
-    setNodes(fresh);
+    ensureParents(nodes, to);
+    const leavingTrash = isInside(from, TRASH) && !isInside(to, TRASH);
+    for (const p of [from, ...descendants(nodes, from)]) {
+      const n = { ...nodes[p] };
+      delete nodes[p];
+      if (leavingTrash) { delete n.trashedFrom; delete n.trashedAt; }
+      const np = to + p.slice(from.length);
+      // Moving or renaming doesn't change content, so the content's timestamp is kept.
+      nodes[np] = { ...n, path: np, name: basename(np) };
+    }
+    setNodes(nodes);
     return to;
   },
 
   async rename(path: string, name: string) {
-    return vfs.move(path, join(dirname(path), name));
+    const clean = name.trim();
+    const problem = validName(clean);
+    if (problem) throw new FsError(problem);
+    return vfs.move(path, join(dirname(path), clean));
   },
 
   async copy(src: string, dest: string) {
@@ -444,6 +525,7 @@ export const vfs = {
     const to = normalize(dest);
     const node = vfs.stat(from);
     if (!node) throw new FsError(`No such file: ${from}`);
+    if (from === to) throw new FsError('Source and destination are the same');
     if (node.kind === 'dir') {
       if (isInside(to, from)) throw new FsError('Cannot copy a folder into itself');
       await vfs.mkdir(to);
@@ -461,7 +543,7 @@ export const vfs = {
     for (const raw of paths) {
       const p = normalize(raw);
       const node = vfs.stat(p);
-      if (!node || p === '/' || p === HOME || p === TRASH) continue;
+      if (!node || isProtected(p)) continue;
       if (isInside(p, TRASH)) { await vfs.deletePermanent([p]); continue; }
       const dest = vfs.uniquePath(TRASH, node.name);
       await vfs.move(p, dest);
@@ -479,10 +561,6 @@ export const vfs = {
     const target = node.trashedFrom ?? join(HOME, node.name);
     const dest = vfs.exists(target) ? vfs.uniquePath(dirname(target), basename(target)) : target;
     await vfs.move(trashPath, dest);
-    const nodes = { ...get().nodes };
-    const { trashedFrom, trashedAt, ...rest } = nodes[dest];
-    nodes[dest] = rest;
-    setNodes(nodes);
     return dest;
   },
 
@@ -490,7 +568,8 @@ export const vfs = {
     const nodes = { ...get().nodes };
     for (const raw of paths) {
       const p = normalize(raw);
-      if (!nodes[p] || p === '/') continue;
+      if (!nodes[p]) continue;
+      if (isProtected(p)) throw new FsError(`“${basename(p)}” is a system folder and can't be deleted`);
       for (const q of [p, ...descendants(nodes, p)]) {
         discard(...blobsOf(nodes[q]));
         delete nodes[q];
@@ -644,6 +723,9 @@ export const vfs = {
     for (let i = 0; i < refs.length; i++) {
       const r = refs[i];
       const status = await backend.verifyBlob(r.blob);
+      if (get().backend !== backend) throw new FsError('The scan stopped because the session was locked');
+      // The file may have been edited or deleted while we were scanning; that's not damage.
+      if (status !== 'ok' && !isReferenced(r.blob)) { report.blobs--; continue; }
       if (status === 'ok') { report.ok++; report.bytes += r.size; }
       else if (status === 'missing') report.missing.push(r.path);
       else report.corrupt.push(r.path);
@@ -696,16 +778,23 @@ export const vfs = {
 
   /** Remove everything (used before a "replace" restore). Blobs are reclaimed after the next commit. */
   async clearForImport() {
-    const all = Object.keys(get().nodes).filter((p) => p !== '/');
-    await vfs.deletePermanent(all.filter((p) => dirname(p) === '/'));
+    const nodes = get().nodes;
+    for (const p in nodes) discard(...blobsOf(nodes[p]));
+    setNodes(Object.fromEntries(ROOTS.map((p) => [p, dirNode(p)])));
   },
 
   /** Import one node from a backup, preserving its timestamps and flags. */
   async importEntry(n: FsNode, bytes: Uint8Array | null, mode: 'merge' | 'replace') {
     if (!n?.path || n.path === '/') return;
     const path = normalize(n.path);
-    if (n.kind === 'dir') { await vfs.mkdir(path); return; }
-    const dest = mode === 'merge' && vfs.exists(path) ? vfs.uniquePath(dirname(path), basename(path)) : path;
+    if (n.kind === 'dir') { if (!vfs.exists(path)) await vfs.mkdir(path); return; }
+    let dest = path;
+    if (mode === 'merge' && vfs.exists(path)) {
+      if (isInside(path, APPDATA)) { await mergeAppDataFile(path, bytes); return; }
+      if (!isInside(path, HOME) && !isInside(path, TRASH)) return; // already installed: keep it
+      if (bytes && await sameContent(path, bytes)) return; // identical: nothing to restore
+      dest = vfs.uniquePath(dirname(path), basename(path));
+    }
     await vfs.writeBytes(dest, bytes ?? new Uint8Array(), n.mime);
     const nodes = { ...get().nodes };
     const cur = nodes[dest];
@@ -722,7 +811,7 @@ export const vfs = {
 
   ensureRoots() {
     const nodes = get().nodes;
-    const missing = ['/', HOME, TRASH, '/System', APPDATA, '/Applications'].filter((p) => !nodes[p]);
+    const missing = ROOTS.filter((p) => !nodes[p]);
     if (!missing.length) return;
     const next = { ...nodes };
     for (const p of missing) next[p] = dirNode(p);

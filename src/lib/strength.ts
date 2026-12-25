@@ -16,13 +16,13 @@ export function strength(pw: string, kdf = false): Strength {
   if (/[a-z]/.test(pw)) pool += 26;
   if (/[A-Z]/.test(pw)) pool += 26;
   if (/[0-9]/.test(pw)) pool += 10;
-  if (/[^a-zA-Z0-9]/.test(pw)) pool += 33;
+  if (/[^a-zA-Z0-9\u0080-\uffff]/.test(pw)) pool += 33;
   if (/[^\x00-\x7f]/.test(pw)) pool += 100;
   let bits = pw.length * Math.log2(Math.max(pool, 1));
 
   const lower = pw.toLowerCase();
   if (COMMON.has(lower) || COMMON.has(lower.replace(/[0-9!@#$]+$/, ''))) bits = Math.min(bits, 10);
-  if (/^(.)\1+$/.test(pw)) bits = Math.min(bits, 6);
+  if (/^(.)\1*$/.test(pw)) bits = Math.min(bits, 6);
   if (/(?:abc|bcd|cde|123|234|345|456|567|678|789|qwe|wer|asd|zxc)/i.test(pw)) bits -= 8;
   const repeats = pw.length - new Set(pw).size;
   bits -= repeats * 1.5;
@@ -65,7 +65,7 @@ export function generatePassword(opts: { length: number; upper: boolean; digits:
   if (opts.words) {
     const n = opts.wordCount ?? 5;
     const out = Array.from({ length: n }, () => WORDS[rand(WORDS.length)]);
-    if (opts.upper) out[rand(n)] = out[rand(n)].replace(/^./, (c) => c.toUpperCase());
+    if (opts.upper) { const i = rand(n); out[i] = out[i].replace(/^./, (c) => c.toUpperCase()); }
     if (opts.digits) out.push(String(rand(100)));
     return out.join(opts.separator ?? '-');
   }

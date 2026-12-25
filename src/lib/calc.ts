@@ -21,7 +21,7 @@ const FUNCS: Record<string, (...a: number[]) => number> = {
 const CONSTS: Record<string, number> = { pi: Math.PI, e: Math.E, tau: Math.PI * 2, phi: (1 + Math.sqrt(5)) / 2 };
 
 function fact(n: number) {
-  if (n < 0 || !Number.isInteger(n)) return NaN;
+  if (!(n >= 0) || !Number.isInteger(n)) return NaN;
   if (n > 170) return Infinity;
   let r = 1;
   for (let i = 2; i <= n; i++) r *= i;
@@ -52,13 +52,14 @@ function lex(src: string): Tok[] {
       i += word.length;
       continue;
     }
+    if (s.startsWith('!=', i)) { out.push({ t: 'op', v: '!=' }); i += 2; continue; }
     if ('+-*/%^!'.includes(c)) { out.push({ t: 'op', v: c }); i++; continue; }
     if (c === '(') { out.push({ t: '(' }); i++; continue; }
     if (c === ')') { out.push({ t: ')' }); i++; continue; }
     if (c === ',' || c === ';') { out.push({ t: ',' }); i++; continue; }
     if (c === '<' || c === '>' || c === '=') {
       const two = s.slice(i, i + 2);
-      if (['<=', '>=', '==', '!=', '<>'].includes(two)) { out.push({ t: 'op', v: two }); i += 2; }
+      if (['<=', '>=', '==', '<>'].includes(two)) { out.push({ t: 'op', v: two }); i += 2; }
       else { out.push({ t: 'op', v: c }); i++; }
       continue;
     }
@@ -92,8 +93,11 @@ export function evaluate(src: string, env: CalcEnv = {}): number {
   function add(): number {
     let l = mul();
     while (peek()?.t === 'op' && '+-'.includes((peek() as { v: string }).v)) {
-      const op = (eat() as { v: string }).v;
-      const r = mul();
+      const op = (eat() as { v: string }).v, from = p;
+      let r = mul();
+      // 200 + 10% means ten percent of 200, as on any pocket calculator.
+      const last = toks[p - 1];
+      if (p - from === 2 && toks[from].t === 'num' && last.t === 'op' && last.v === '%') r *= l;
       l = op === '+' ? l + r : l - r;
     }
     return l;
@@ -126,7 +130,7 @@ export function evaluate(src: string, env: CalcEnv = {}): number {
     while (peek()?.t === 'op') {
       const op = (peek() as { v: string }).v;
       if (op === '!') { eat(); v = fact(v); }
-      else if (op === '%' && (!toks[p + 1] || toks[p + 1].t === 'op' || toks[p + 1].t === ')')) { eat(); v = v / 100; }
+      else if (op === '%' && (!toks[p + 1] || toks[p + 1].t === 'op' || toks[p + 1].t === ')' || toks[p + 1].t === ',')) { eat(); v = v / 100; }
       else break;
     }
     return v;
@@ -158,14 +162,14 @@ export function evaluate(src: string, env: CalcEnv = {}): number {
       const name = t.v.toLowerCase();
       if (peek()?.t === '(') {
         eat();
-        const fn = FUNCS[name];
+        const fn = Object.hasOwn(FUNCS, name) ? FUNCS[name] : undefined;
         if (!fn) throw new Error(`Unknown function ${t.v}`);
         let a = args();
         if (deg && ['sin', 'cos', 'tan'].includes(name)) a = [a[0] * Math.PI / 180];
         const r = fn(...a);
         return deg && ['asin', 'acos', 'atan'].includes(name) ? r * 180 / Math.PI : r;
       }
-      if (name in CONSTS) return CONSTS[name];
+      if (Object.hasOwn(CONSTS, name)) return CONSTS[name];
       const v = env.resolve?.(t.v);
       if (v !== undefined) return v;
       throw new Error(`Unknown “${t.v}”`);

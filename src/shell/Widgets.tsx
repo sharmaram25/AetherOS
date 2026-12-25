@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { CalendarDays, CheckCircle2, ShieldCheck, Lock, Sparkles } from 'lucide-react';
 import { useSettings } from '../kernel/settings';
@@ -6,7 +7,9 @@ import { CALENDAR_DEFAULT, type CalendarData, ymd } from '../kernel/scheduler';
 import { useSession } from '../kernel/session';
 import { useNetwork } from '../kernel/privacy';
 import { useVfs } from '../kernel/vfs';
-import { wm } from '../kernel/windows';
+import { wm, dockPrefs } from '../kernel/windows';
+import { useDisplay } from '../lib/display';
+import { addDays, expand, sortDay } from '../lib/recur';
 import { useNow } from '../ui';
 import { formatBytes } from '../lib/mime';
 
@@ -20,6 +23,8 @@ function greeting(h: number) {
 export function Widgets() {
   const now = useNow(1000);
   const { userName, use24h } = useSettings();
+  const screen = useDisplay();
+  const dock = dockPrefs(useSettings(), screen);
   const [cal] = useAppData<CalendarData>('calendar', CALENDAR_DEFAULT);
   const [tasks] = useAppData<{ tasks: { id: string; title: string; status: string; due?: string }[] }>('tasks', { tasks: [] });
   const mode = useSession((s) => s.mode);
@@ -28,18 +33,29 @@ export function Widgets() {
 
   const today = ymd(now);
   const nowHm = now.toTimeString().slice(0, 5);
-  const next = cal.events
-    .filter((e) => e.date > today || (e.date === today && (e.allDay || (e.end ?? e.start ?? '') >= nowHm)))
-    .sort((a, b) => (a.date + (a.start ?? '')).localeCompare(b.date + (b.start ?? '')))[0];
+  // The next thing that isn't over yet, repeats included.
+  const next = useMemo(() => {
+    const days = expand(cal.events, today, addDays(today, 60));
+    for (const day of [...days.keys()].sort()) {
+      const hit = sortDay(days.get(day)).find(({ event: e, last }) => day > today || e.allDay || !last || (e.end ?? e.start ?? '') >= nowHm);
+      if (hit) return { ...hit.event, date: day };
+    }
+    return null;
+  }, [cal.events, today, nowHm]);
   const open = tasks.tasks.filter((t) => t.status !== 'done');
 
   const time = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: !use24h }).replace(/\s?[AP]M$/i, '');
   const ampm = !use24h ? now.toLocaleTimeString([], { hour: 'numeric', hour12: true }).replace(/[\d\s]/g, '') : '';
 
+  // On a small screen the icons need the room more.
+  if (screen.w < 720 || screen.h < 440) return null;
+  const roomy = screen.h >= 560;
+
   return (
     <motion.div
       initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.25, duration: 0.5 }}
-      className="absolute right-5 top-[46px] w-[300px] hidden min-[900px]:flex flex-col gap-3 text-white pointer-events-none select-none"
+      style={{ right: dock.side === 'right' ? dock.size + 36 : 20 }}
+      className="absolute top-[46px] w-[300px] flex flex-col gap-3 text-white pointer-events-none select-none"
     >
       <div className="text-right [text-shadow:0_2px_16px_rgba(0,0,0,0.35)]">
         <div className="text-[15px] font-medium text-white/80">{greeting(now.getHours())}, {userName.split(' ')[0]}</div>
@@ -50,7 +66,7 @@ export function Widgets() {
         <div className="text-[15px] text-white/75 mt-1">{now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</div>
       </div>
 
-      <div className="pointer-events-auto rounded-2xl bg-black/25 backdrop-blur-xl border border-white/10 p-1.5 space-y-1">
+      {roomy && <div className="pointer-events-auto rounded-2xl bg-black/25 backdrop-blur-xl border border-white/10 p-1.5 space-y-1">
         <button onClick={() => wm.open('calendar', next ? { date: next.date } : undefined)} className="w-full flex items-center gap-3 p-2.5 rounded-xl hover:bg-white/10 text-left transition-colors">
           <div className="w-9 h-9 rounded-xl bg-red-500/90 flex items-center justify-center shrink-0"><CalendarDays size={17} /></div>
           <div className="min-w-0">
@@ -81,7 +97,7 @@ export function Widgets() {
             <div className="text-[13px] font-medium truncate">Ask anything — privately</div>
           </div>
         </button>
-      </div>
+      </div>}
     </motion.div>
   );
 }

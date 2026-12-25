@@ -1,31 +1,68 @@
 import type { Vfs } from './vfs';
 import { HOME } from '../lib/path';
 
-const WELCOME = `# Welcome to AetherOS
+/** A greeting name that can't be mistaken for formatting. */
+const plainName = (name = '') => name.replace(/[^\p{L}\p{N} '’.-]/gu, '').trim().slice(0, 40);
 
-AetherOS is a **private, encrypted, local-first** operating system that lives entirely in your browser.
+export function welcomeDoc(userName?: string): string {
+  const name = plainName(userName);
+  return `# Welcome${name && name !== 'Aether User' && name !== 'Guest' ? `, ${name}` : ''}
 
-## Your data stays yours
-- Every file, note, password and event is encrypted with **AES-256-GCM** before it touches disk.
-- Your passphrase never leaves this device and is never stored — only a key derived from it (PBKDF2, 600,000 rounds).
-- There are no accounts, no telemetry, no cloud. Open **Shield** to see a live log of every network request (there should be none).
+A private desktop that lives in your browser. There's no account and nothing to install, and what you make here is encrypted on this device before it's saved.
 
-## Get around fast
-| Shortcut | Action |
+## Make it yours
+
+- [ ] Press <kbd>Ctrl</kbd> <kbd>K</kbd> and type an app, a file name or a sum like \`2^10 * 3\`
+- [ ] Drag a photo or document from your computer onto the desktop
+- [ ] [Pick a theme, color and wallpaper](#/settings/appearance)
+- [ ] [Set a passphrase](#/settings/privacy) so only you can open your files
+- [ ] [Save an encrypted backup](#/settings/storage) somewhere safe
+
+> [!IMPORTANT]
+> Nobody can reset your passphrase, not even us. Write it down, and keep a backup.
+
+## Where to start
+
+| Open | To |
 |---|---|
-| \`Ctrl + K\` | Spotlight search — apps, files, math, commands |
-| \`Alt + Tab\` | Switch windows |
-| \`Alt + O\` | Overview of all windows |
-| \`Alt + ↑\` | Maximize / restore window |
-| \`Alt + ← / →\` | Snap window left / right |
-| \`Alt + 1…4\` | Switch workspace |
-| \`Alt + L\` | Lock instantly |
-| \`Alt + /\` | Show all shortcuts |
+| [Notes](#/notes) | Write, link ideas together and keep a journal |
+| [Files](#/files) | Organize, preview and restore earlier versions |
+| [Calendar](#/calendar) and [Tasks](#/tasks) | Plan your week, with repeats and reminders |
+| [Keychain](#/keychain) | Keep passwords, cards and 2FA codes |
+| [Cortex](#/cortex) | Ask an AI that runs on your own device |
+| [Code](#/code) and [Terminal](#/terminal) | Build and run things safely in a sandbox |
 
-Drag files from your computer onto the desktop or into **Files** to import them — they're encrypted on the way in.
+## Move faster
 
-> Tip: try typing \`neofetch\` in **Terminal**, or \`2^10 * 3\` in Spotlight.
+| Press | To |
+|---|---|
+| <kbd>Alt</kbd> <kbd>Tab</kbd> | Switch windows |
+| <kbd>Alt</kbd> <kbd>O</kbd> | See everything that's open |
+| <kbd>Alt</kbd> <kbd>←</kbd> or <kbd>→</kbd> | Put a window on one half of the screen |
+| <kbd>Alt</kbd> <kbd>1</kbd> to <kbd>4</kbd> | Change workspace |
+| <kbd>Alt</kbd> <kbd>L</kbd> | Lock right away |
+| <kbd>Alt</kbd> <kbd>/</kbd> | See every shortcut |
+
+## How your data is protected
+
+Files, notes, passwords and events are encrypted with AES-256-GCM. Your passphrase protects the key to all of it, and is never stored or sent anywhere. AetherOS has no telemetry, and [Shield](#/shield/network) lists every connection it makes, so you can check for yourself.
+
+> [!TIP]
+> This is an ordinary note. Tick things off, edit it, or move it to the Trash when you're done.
 `;
+}
+
+/** Fingerprint of the welcome note shipped up to 2.1. */
+const OLD_WELCOME = { size: 1082, sha256: 'b960c48632a4b62530bf313ff3137242e97758571d01e47f93776878b6226dda' };
+
+/** Bring a welcome note nobody has edited up to date. The old text stays in its version history. */
+export async function refreshWelcome(v: Vfs, userName?: string) {
+  const path = `${HOME}/Desktop/Welcome.md`;
+  if (v.stat(path)?.size !== OLD_WELCOME.size) return;
+  const text = new TextEncoder().encode(await v.readText(path));
+  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', text))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  if (hash === OLD_WELCOME.sha256) await v.writeText(path, welcomeDoc(userName));
+}
 
 const NOTE = `# Getting started with Notes
 
@@ -103,7 +140,7 @@ export async function seedFileSystem(v: Vfs, opts: { userName?: string; legacy?:
   for (const d of ['Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'Notes', 'Projects']) {
     await v.mkdir(`${HOME}/${d}`);
   }
-  await v.writeText(`${HOME}/Desktop/Welcome.md`, WELCOME);
+  await v.writeText(`${HOME}/Desktop/Welcome.md`, welcomeDoc(opts.userName));
   await v.writeText(`${HOME}/Notes/Getting Started.md`, NOTE);
   await v.writeText(`${HOME}/Notes/Ideas.md`, IDEAS);
   await v.writeText(`${HOME}/Projects/hello.js`, HELLO_JS);

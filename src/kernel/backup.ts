@@ -15,10 +15,10 @@
  *
  * Format v1 (single sealed JSON blob) is still restorable.
  */
-import { vfs, type FsNode } from './vfs';
+import { vfs, useVfs, type FsNode } from './vfs';
 import { deriveKey, encrypt, decrypt, randomBytes, sha256, toB64, fromB64, utf8, fromUtf8, openWithPassword, PBKDF2_ITERATIONS, type Sealed } from './crypto';
 import { downloadBlob } from '../lib/download';
-import { useSettings, type Settings } from './settings';
+import { useSettings, sanitizeSettings, type Settings } from './settings';
 
 const MAGIC = 'AETHRBK2';
 const CHUNK = 1024 * 1024;
@@ -54,8 +54,12 @@ function frameBody(type: number, ...parts: Uint8Array[]) {
   return out;
 }
 
-/** Stream an encrypted backup of the whole vault into `sink`. Returns the number of files. */
-export async function writeBackup(password: string, sink: BackupSink, onProgress?: Progress): Promise<number> {
+/**
+ * Stream an encrypted backup of the whole vault into `sink`. Returns the number of files written.
+ * A file whose stored content is damaged is reported through `onSkip` rather than making it
+ * impossible to back up everything else.
+ */
+export async function writeBackup(password: string, sink: BackupSink, onProgress?: Progress, onSkip?: (path: string) => void): Promise<number> {
   const nodes = Object.values(vfs.walk('/')).sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path));
   const entries: Entry[] = nodes.map(({ path, kind, mime, size, created, modified, starred, trashedFrom, trashedAt }) => ({ path, kind, mime, size, created, modified, starred, trashedFrom, trashedAt }));
   const files = entries.filter((e) => e.kind === 'file');
@@ -80,10 +84,20 @@ export async function writeBackup(password: string, sink: BackupSink, onProgress
     const { set: _s, reset: _r, ...prefs } = useSettings.getState();
     await frame(frameBody(T_MANIFEST, utf8(JSON.stringify({ entries, settings: prefs } satisfies Manifest))));
     let done = 0;
+    let written = 0;
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i];
       if (e.kind !== 'file') continue;
-      const bytes = await vfs.readBytes(e.path);
+      if (!vfs.exists(e.path)) continue; // deleted while the backup was running
+      let bytes: Uint8Array;
+      try {
+        bytes = await vfs.readBytes(e.path);
+      } catch (err) {
+        if (!onSkip || !useVfs.getState().backend) throw err;
+        onSkip(e.path);
+        continue;
+      }
+      written++;
       // Always emit at least one chunk so empty files are represented explicitly.
       for (let off = 0; off < Math.max(1, bytes.byteLength); off += CHUNK) {
         const end = Math.min(bytes.byteLength, off + CHUNK);
@@ -95,11 +109,11 @@ export async function writeBackup(password: string, sink: BackupSink, onProgress
     }
     await frame(frameBody(T_END), true);
     await sink.close();
+    return written;
   } catch (e) {
     await sink.abort?.().catch(() => {});
     throw e;
   }
-  return files.length;
 }
 
 /** Pick where to save: stream straight to disk when the browser allows it, else build a download. */
@@ -196,42 +210,44 @@ export async function restoreBackup(file: Blob, password: string, mode: 'merge' 
   if (info.v === 1) return restoreV1(info, password, mode, restoreSettings);
 
   const key = await deriveKey(password, fromB64(info.salt), info.iter);
-  if (mode === 'replace') {
-    // Never wipe the current vault for a backup we can't fully read.
-    for await (const _ of frames(file, info, key)) { /* authenticate everything first */ }
-    await vfs.clearForImport();
-  }
+  // Authenticate everything first: never touch the current vault for a backup we can't fully read.
+  for await (const _ of frames(file, info, key)) { /* throws on the first bad frame */ }
 
   let manifest: Manifest | null = null;
   let pending: { index: number; parts: Uint8Array[] } | null = null;
   let done = 0;
-  for await (const body of frames(file, info, key)) {
-    const type = body[0];
-    if (type === T_MANIFEST) {
-      manifest = JSON.parse(fromUtf8(body.subarray(1)));
-      for (const e of manifest!.entries) if (e.kind === 'dir') await vfs.importEntry(e as FsNode, null, mode);
-    } else if (type === T_DATA) {
-      if (!manifest) throw new Error('Backup is damaged (content before manifest)');
-      const index = readU32(body, 1);
-      const last = body[5] === 1;
-      const chunk = body.slice(6);
-      if (!pending || pending.index !== index) pending = { index, parts: [] };
-      pending.parts.push(chunk);
-      done += chunk.byteLength;
-      if (last) {
-        const entry = manifest.entries[index];
-        if (!entry || entry.kind !== 'file') throw new Error('Backup is damaged (bad file reference)');
-        const size = pending.parts.reduce((a, p) => a + p.byteLength, 0);
-        const bytes = pending.parts.length === 1 ? pending.parts[0] : new Uint8Array(size);
-        if (pending.parts.length > 1) { let o = 0; for (const p of pending.parts) { bytes.set(p, o); o += p.byteLength; } }
-        await vfs.importEntry(entry as FsNode, bytes, mode);
-        pending = null;
+  // Atomic: if storage fills up or the tab closes half-way, the current vault is untouched.
+  await vfs.transaction(async () => {
+    if (mode === 'replace') await vfs.clearForImport();
+    for await (const body of frames(file, info, key)) {
+      const type = body[0];
+      if (type === T_MANIFEST) {
+        manifest = JSON.parse(fromUtf8(body.subarray(1)));
+        for (const e of manifest!.entries) if (e.kind === 'dir') await vfs.importEntry(e as FsNode, null, mode);
+      } else if (type === T_DATA) {
+        if (!manifest) throw new Error('Backup is damaged (content before manifest)');
+        const index = readU32(body, 1);
+        const last = body[5] === 1;
+        const chunk = body.slice(6);
+        if (!pending || pending.index !== index) pending = { index, parts: [] };
+        pending.parts.push(chunk);
+        done += chunk.byteLength;
+        if (last) {
+          const entry = manifest.entries[index];
+          if (!entry || entry.kind !== 'file') throw new Error('Backup is damaged (bad file reference)');
+          const size = pending.parts.reduce((a, p) => a + p.byteLength, 0);
+          const bytes = pending.parts.length === 1 ? pending.parts[0] : new Uint8Array(size);
+          if (pending.parts.length > 1) { let o = 0; for (const p of pending.parts) { bytes.set(p, o); o += p.byteLength; } }
+          await vfs.importEntry(entry as FsNode, bytes, mode);
+          pending = null;
+        }
+        onProgress?.(done, info.bytes);
       }
-      onProgress?.(done, info.bytes);
     }
-  }
-  vfs.ensureRoots();
-  if (restoreSettings && manifest?.settings) useSettings.getState().set(manifest.settings);
+    vfs.ensureRoots();
+  });
+  const restored = manifest as Manifest | null; // assigned inside the transaction
+  if (restoreSettings && restored?.settings) useSettings.getState().set(sanitizeSettings(restored.settings));
   return info.files;
 }
 
@@ -244,7 +260,7 @@ async function restoreV1(info: Sealed, password: string, mode: 'merge' | 'replac
   const payload = JSON.parse(fromUtf8(bytes)) as PayloadV1;
   const blobs: Record<string, Uint8Array> = {};
   for (const [k, v] of Object.entries(payload.blobs)) blobs[k] = fromB64(v);
-  await vfs.importAll({ nodes: payload.nodes, blobs }, mode);
-  if (restoreSettings && payload.settings) useSettings.getState().set(payload.settings);
+  await vfs.transaction(() => vfs.importAll({ nodes: payload.nodes, blobs }, mode));
+  if (restoreSettings && payload.settings) useSettings.getState().set(sanitizeSettings(payload.settings));
   return Object.values(payload.nodes).filter((n) => n.kind === 'file').length;
 }

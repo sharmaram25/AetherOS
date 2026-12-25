@@ -5,14 +5,13 @@ import { useSettings } from '../kernel/settings';
 import { session } from '../kernel/session';
 import { wm } from '../kernel/windows';
 import { timers, useTimers } from '../kernel/scheduler';
-import { shell, useShell } from './store';
+import { shell } from './store';
 import { Slider, cx } from '../ui';
 import { useIsDark } from './theme';
 
 export function QuickSettings() {
   const s = useSettings();
   const dark = useIsDark();
-  const night = useShell((x) => x.nightLight);
   const focus = useTimers((x) => x.focus);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -59,14 +58,14 @@ export function QuickSettings() {
           <SunDim size={15} className="text-muted shrink-0" />
           <div className="flex-1">
             <div className="text-[11.5px] text-muted mb-1.5">Night light</div>
-            <Slider value={night} min={0} max={100} onChange={(v) => useShell.setState({ nightLight: v })} />
+            <Slider value={Math.round(s.nightLight * 100)} min={0} max={100} onChange={(v) => s.set({ nightLight: v / 100 })} label="Night light" />
           </div>
         </div>
         <div className="flex items-center gap-3">
           <Sparkles size={15} className="text-muted shrink-0" />
           <div className="flex-1">
             <div className="text-[11.5px] text-muted mb-1.5">Dock size</div>
-            <Slider value={s.dockSize} min={36} max={72} onChange={(v) => s.set({ dockSize: v })} />
+            <Slider value={s.dockSize} min={36} max={72} onChange={(v) => s.set({ dockSize: v })} label="Dock size" />
           </div>
         </div>
       </div>

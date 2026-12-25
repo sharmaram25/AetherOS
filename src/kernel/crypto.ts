@@ -62,7 +62,11 @@ function buf(data: Uint8Array): Uint8Array<ArrayBuffer> {
   return copy;
 }
 
+/** Iteration counts come from files we didn't necessarily write; a hostile one must not hang the tab. */
+const MIN_ITERATIONS = 1_000, MAX_ITERATIONS = 10_000_000;
+
 export async function deriveKey(passphrase: string, salt: Uint8Array, iterations = PBKDF2_ITERATIONS): Promise<CryptoKey> {
+  if (!Number.isInteger(iterations) || iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS) throw new RangeError('This file uses unsupported key-derivation settings');
   const t0 = clock();
   const base = await subtle.importKey('raw', buf(utf8(passphrase.normalize('NFKC'))), 'PBKDF2', false, ['deriveKey']);
   const key = await subtle.deriveKey(

@@ -36,3 +36,11 @@ export function formatDuration(ms: number, showMs = false): string {
 export function escapeHtml(s: string) {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
+
+/** "14:30" the way the person reads time: 14:30, or 2:30 PM. */
+export function formatHm(hm: string | undefined, use24h: boolean, short = false): string {
+  if (!hm) return '';
+  const [h, m] = hm.split(':').map(Number);
+  if (use24h) return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  return `${h % 12 || 12}${short && !m ? '' : ':' + String(m).padStart(2, '0')}${short ? (h < 12 ? 'a' : 'p') : h < 12 ? ' AM' : ' PM'}`;
+}

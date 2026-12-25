@@ -1,7 +1,7 @@
 {
   "name": "aetheros",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "AetherOS \u2014 a private, encrypted, local-first operating system for the web.",
   "type": "module",
   "scripts": {

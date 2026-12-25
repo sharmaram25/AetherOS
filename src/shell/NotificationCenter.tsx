@@ -9,13 +9,14 @@ import { getApp } from '../kernel/registry';
 import { wm } from '../kernel/windows';
 import { shell } from './store';
 import { AppGlyph, Switch, cx, useNow } from '../ui';
-import { timeAgo } from '../lib/format';
+import { timeAgo, formatHm } from '../lib/format';
+import { addDays, expand, sortDay } from '../lib/recur';
 
 interface TaskLite { id: string; title: string; due?: string; status: string }
 
 export function NotificationCenter() {
   const history = useNotify((s) => s.history);
-  const { dnd, set } = useSettings();
+  const { dnd, set, use24h } = useSettings();
   const ref = useRef<HTMLDivElement>(null);
   const now = useNow(30_000);
   const [cal] = useAppData<CalendarData>('calendar', CALENDAR_DEFAULT);
@@ -34,12 +35,16 @@ export function NotificationCenter() {
   }, []);
 
   const today = ymd(now);
-  const upcoming = useMemo(() => cal.events
-    .filter((e) => e.date >= today)
-    .sort((a, b) => (a.date + (a.start ?? '')).localeCompare(b.date + (b.start ?? '')))
-    .slice(0, 4), [cal, today]);
+  const hm = now.toTimeString().slice(0, 5);
+  const upcoming = useMemo(() => {
+    const days = expand(cal.events, today, addDays(today, 60));
+    return [...days.keys()].sort().flatMap((d) => sortDay(days.get(d)))
+      // Each event once, on its first day still to come, and gone when it's over.
+      .filter((o) => (o.first || o.day === today) && (o.day > today || o.event.allDay || !o.last || (o.event.end || o.event.start || '') >= hm))
+      .slice(0, 4);
+  }, [cal, today, hm]);
   const dueToday = tasks.tasks.filter((t) => t.status !== 'done' && t.due && t.due <= today);
-  const eventDays = new Set(cal.events.map((e) => e.date));
+  const eventDays = useMemo(() => new Set(expand(cal.events, ymd(month), addDays(ymd(month), 31)).keys()), [cal.events, month]);
 
   const first = month.getDay();
   const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
@@ -47,9 +52,10 @@ export function NotificationCenter() {
   return (
     <motion.div
       ref={ref}
+      role="dialog" aria-label="Notification center"
       initial={{ x: 380, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 380, opacity: 0 }}
       transition={{ type: 'spring', stiffness: 380, damping: 38 }}
-      className="fixed right-2 top-[38px] bottom-2 w-[360px] z-[60] flex flex-col gap-2.5 overflow-y-auto pb-2"
+      className="fixed right-2 top-[38px] bottom-2 w-[min(360px,calc(100%-16px))] z-[60] flex flex-col gap-2.5 overflow-y-auto pb-2"
     >
       {/* Calendar widget */}
       <div className="glass rounded-2xl border border-line-strong shadow-xl p-4">
@@ -81,12 +87,12 @@ export function NotificationCenter() {
         </div>
         {upcoming.length > 0 && (
           <div className="mt-3 pt-3 border-t border-line space-y-1.5">
-            {upcoming.map((e) => (
-              <button key={e.id} onClick={() => { wm.open('calendar', { date: e.date }); shell.close(); }} className="w-full flex items-center gap-2.5 text-left hover:bg-hover rounded-lg px-1.5 py-1">
+            {upcoming.map(({ event: e, day, start }) => (
+              <button key={e.id + start} onClick={() => { wm.open('calendar', { date: day }); shell.close(); }} className="w-full flex items-center gap-2.5 text-left hover:bg-hover rounded-lg px-1.5 py-1">
                 <span className="w-1 h-8 rounded-full shrink-0" style={{ background: e.color }} />
                 <div className="min-w-0 flex-1">
                   <div className="text-[12.5px] font-medium truncate">{e.title}</div>
-                  <div className="text-[11px] text-muted">{e.date === today ? 'Today' : new Date(e.date + 'T00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}{e.allDay ? ' · all day' : e.start ? ` · ${e.start}` : ''}</div>
+                  <div className="text-[11px] text-muted">{day === today ? 'Today' : new Date(day + 'T12:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}{e.allDay ? ' · all day' : e.start ? ` · ${formatHm(e.start, use24h)}` : ''}</div>
                 </div>
               </button>
             ))}

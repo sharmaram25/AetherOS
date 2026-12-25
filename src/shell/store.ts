@@ -1,13 +1,15 @@
 import { create } from 'zustand';
+import { addLayer } from '../kernel/router';
 
 type Panel = 'spotlight' | 'launchpad' | 'quick' | 'center' | 'shortcuts' | 'shield' | 'about' | null;
 
-export const useShell = create<{ panel: Panel; spotlightQuery: string; nightLight: number; shielded: boolean }>(() => ({
+export const useShell = create<{ panel: Panel; spotlightQuery: string; shielded: boolean }>(() => ({
   panel: null,
   spotlightQuery: '',
-  nightLight: 0,
   shielded: false,
 }));
+
+addLayer({ isOpen: () => useShell.getState().panel !== null, close: () => shell.close() }, (fn) => useShell.subscribe(fn));
 
 export const shell = {
   open(panel: Panel, query = '') {

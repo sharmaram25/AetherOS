@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import { useSession, session } from './kernel/session';
 import { useThemeEngine } from './shell/theme';
 import { Wallpaper } from './shell/Wallpaper';
@@ -10,10 +10,12 @@ import { Desktop } from './shell/Desktop';
 import { Dialogs } from './shell/Dialogs';
 import { Toasts } from './shell/Toasts';
 import { MenuHost } from './ui';
+import { useDisplay } from './lib/display';
 
 export default function App() {
   useThemeEngine();
   const phase = useSession((s) => s.phase);
+  const scale = useDisplay((s) => s.scale);
 
   useEffect(() => {
     void session.boot();
@@ -31,7 +33,8 @@ export default function App() {
   }, []);
 
   return (
-    <div className="fixed inset-0 overflow-hidden text-fg">
+    <MotionConfig transformPagePoint={(p) => ({ x: p.x / scale, y: p.y / scale })}>
+    <div className="fixed inset-0 overflow-hidden text-fg @container/screen">
       <Wallpaper forceBuiltIn={phase !== 'desktop'} />
       {phase === 'boot' && <div className="absolute inset-0"><Boot /></div>}
       <AnimatePresence>
@@ -55,5 +58,6 @@ export default function App() {
       <Toasts />
       <MenuHost />
     </div>
+    </MotionConfig>
   );
 }

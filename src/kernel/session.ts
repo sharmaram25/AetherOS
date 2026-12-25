@@ -11,10 +11,10 @@ import { vfs, useVfs } from './vfs';
 import { PBKDF2_ITERATIONS } from './crypto';
 import { acquireVault, releaseVault, initTabCoordinator } from './tablock';
 import { resetCryptoLog } from './cryptolog';
-import { seedFileSystem } from './seed';
-import { useWindows, wm, type Win } from './windows';
+import { refreshWelcome, seedFileSystem } from './seed';
+import { useWindows, wm, type Rect, type Win } from './windows';
 import { flushAppData, loadAppData, resetAppDataCache, setAppData } from './appdata';
-import { loadPrivacy, resetSessionGrants, useSensors } from './privacy';
+import { loadPrivacy, resetSessionGrants } from './privacy';
 import { useSettings } from './settings';
 import { dialog } from './dialog';
 import { readLegacyV1, deleteLegacyV1 } from './db';
@@ -38,6 +38,7 @@ interface SessionStore {
 
 export const useSession = create<SessionStore>(() => ({ phase: 'boot', mode: null, header: null, unlockedAt: 0, busy: false, lockReason: null }));
 
+let locking = false;
 const lockHooks = new Set<() => void | Promise<void>>();
 /** Apps register a hook to flush unsaved work before the session locks. */
 export function onBeforeLock(fn: () => void | Promise<void>) {
@@ -60,7 +61,7 @@ function watchStorageHealth() {
   });
 }
 
-interface SavedSession { wins: Win[]; ws: number }
+interface SavedSession { wins: Win[]; ws: number; area?: Rect }
 
 function watchSessionLayout() {
   unsubSession?.();
@@ -68,11 +69,13 @@ function watchSessionLayout() {
   unsubSession = useWindows.subscribe((s, prev) => {
     if (s.wins === prev.wins && s.order === prev.order && s.ws === prev.ws) return;
     if (t) clearTimeout(t);
-    t = setTimeout(() => {
-      const wins = s.order.map((id) => s.wins[id]).filter(Boolean).map((w) => ({ ...w, data: safeData(w.data) }));
-      setAppData<SavedSession>('session', { wins, ws: s.ws });
-    }, 500);
+    t = setTimeout(() => { if (unsubSession) saveLayout(); }, 500);
   });
+}
+
+function saveLayout() {
+  const s = useWindows.getState();
+  setAppData<SavedSession>('session', { wins: s.order.map((id) => s.wins[id]).filter(Boolean).map((w) => ({ ...w, data: safeData(w.data) })), ws: s.ws, area: wm.area() });
 }
 
 function safeData(d: unknown) {
@@ -88,12 +91,12 @@ async function enterDesktop(mode: SessionMode) {
   await Promise.all([loadPrivacy(), loadInstalledApps()]);
   const saved = await loadAppData<SavedSession | null>('session', null);
   if (useSettings.getState().restoreSession && saved?.wins?.length) {
-    wm.hydrate(saved.wins);
+    wm.hydrate(saved.wins, saved.area);
     wm.switchWs(saved.ws ?? 0);
   }
   watchSessionLayout();
   watchStorageHealth();
-  startScheduler();
+  void startScheduler();
   useSession.setState({ phase: 'desktop', mode, unlockedAt: Date.now(), busy: false, lockReason: null });
 }
 
@@ -155,6 +158,7 @@ export const session = {
       // Become the only tab allowed to write this vault (others flush and lock).
       await acquireVault();
       await vfs.mount(encryptedBackend(dek));
+      await refreshWelcome(vfs, useSettings.getState().userName).catch(() => {});
       const header = await readHeader();
       useSession.setState({ header });
       await enterDesktop(header!.mode);
@@ -169,24 +173,11 @@ export const session = {
     }
   },
 
+  /** `reason` is set when the system locks on its own (inactivity, another tab). */
   async lock(reason: string | null = null) {
-    const s = useSession.getState();
-    if (s.phase !== 'desktop') return;
-    if (s.mode === 'guest') {
-      const ok = await dialog.confirm({
-        title: 'End guest session?',
-        message: 'Guest sessions are never saved. Locking will permanently erase everything from this session.',
-        confirmLabel: 'Erase & exit', danger: true,
-      });
-      if (!ok) return;
-      await session.teardown();
-      useSession.setState({ phase: 'setup', mode: null });
-      return;
-    }
-    await Promise.allSettled([...lockHooks].map((fn) => fn()));
-    await session.teardown();
-    if (useSettings.getState().sounds) sound('lock');
-    useSession.setState({ phase: 'locked', lockReason: reason });
+    if (locking) return;
+    locking = true;
+    try { await lockNow(reason); } finally { locking = false; }
   },
 
   /** Another tab took over the vault. `graceful` = we were asked and may still flush. */
@@ -199,8 +190,9 @@ export const session = {
     dialog.dismissAll();
     unsubSession?.(); unsubSession = null;
     unsubHealth?.(); unsubHealth = null;
-    stopScheduler();
+    // Discard queued app data first, so nothing below can schedule a write from stale state.
     resetAppDataCache();
+    stopScheduler();
     wm.closeAll();
     vfs.detach();
     resetSessionGrants();
@@ -210,17 +202,14 @@ export const session = {
 
   async teardown() {
     dialog.dismissAll();
-    useSensors.getState().active.forEach(() => void 0);
     unsubSession?.();
     unsubSession = null;
     unsubHealth?.();
     unsubHealth = null;
-    stopScheduler();
+    const guest = useSession.getState().mode === 'guest';
+    stopScheduler({ keep: !guest });
     // Persist layout before the windows go away.
-    const ws = useWindows.getState();
-    if (useSession.getState().mode !== 'guest') {
-      setAppData<SavedSession>('session', { wins: ws.order.map((id) => ws.wins[id]).filter(Boolean).map((w) => ({ ...w, data: safeData(w.data) })), ws: ws.ws });
-    }
+    if (!guest) saveLayout();
     await flushAppData();
     wm.closeAll();
     await vfs.unmount();
@@ -231,6 +220,37 @@ export const session = {
     useNotify.setState({ history: [], toasts: [], centerOpen: false });
   },
 };
+
+async function lockNow(reason: string | null) {
+  const s = useSession.getState();
+  if (s.phase !== 'desktop') return;
+  if (s.mode === 'guest') {
+    const ok = await dialog.confirm({
+      title: 'End guest session?',
+      message: 'Guest sessions are never saved. Locking will permanently erase everything from this session.',
+      confirmLabel: 'Erase & exit', danger: true,
+    });
+    if (!ok) return;
+    await session.teardown();
+    useSession.setState({ phase: 'setup', mode: null });
+    return;
+  }
+  await Promise.allSettled([...lockHooks].map((fn) => fn()));
+  // Storage may be refusing writes. When someone is here to answer, don't drop their work
+  // without asking; when the system is locking on its own, protecting the data comes first.
+  const saved = (await flushAppData()) && (await vfs.flush());
+  if (!saved && !reason) {
+    const ok = await dialog.confirm({
+      title: 'Some changes could not be saved',
+      message: `${useVfs.getState().saveError ?? 'Storage refused the write'}. If you lock now, the most recent changes will be lost.`,
+      confirmLabel: 'Lock anyway', cancelLabel: 'Stay unlocked', danger: true,
+    });
+    if (!ok) return;
+  }
+  await session.teardown();
+  if (useSettings.getState().sounds) sound('lock');
+  useSession.setState({ phase: 'locked', lockReason: reason });
+}
 
 /** Re-wrap the data key with the current KDF cost (vaults created under older, weaker settings). */
 async function upgradeKdf(passphrase: string) {

@@ -9,6 +9,7 @@ import { installApp, validateManifest } from '../sdk/apps';
 import { openWithPassword, type Sealed } from './crypto';
 import { logAccess } from './privacy';
 import { downloadBlob } from '../lib/download';
+import { stripImage } from '../lib/imagemeta';
 
 export function appForPath(path: string): string {
   const node = vfs.stat(path);
@@ -75,14 +76,16 @@ export async function unsealFile(path: string) {
   }
 }
 
-/** Re-encode an image through canvas, discarding EXIF/GPS/XMP metadata. */
+/** Remove EXIF/GPS/XMP metadata. Lossless where possible; photos stored sideways are redrawn upright. */
 export async function stripImageMetadata(file: Blob): Promise<Blob> {
   if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return file;
+  const clean = stripImage(new Uint8Array(await file.arrayBuffer()));
+  if (clean) return new Blob([clean as Uint8Array<ArrayBuffer>], { type: file.type });
   const bmp = await createImageBitmap(file);
   const canvas = new OffscreenCanvas(bmp.width, bmp.height);
   canvas.getContext('2d')!.drawImage(bmp, 0, 0);
   bmp.close();
-  return canvas.convertToBlob({ type: file.type === 'image/png' ? 'image/png' : 'image/jpeg', quality: 0.92 });
+  return canvas.convertToBlob({ type: file.type, quality: 0.93 });
 }
 
 /** Import files from the host OS (drag & drop or picker) into the encrypted VFS. */
@@ -90,18 +93,22 @@ export async function importHostFiles(files: FileList | File[], destDir = `${HOM
   const list = Array.from(files);
   if (!list.length) return [];
   const out: string[] = [];
+  const failed: string[] = [];
   let stripped = 0;
-  for (const f of list) {
+  for (const f of list) try {
     let blob: Blob = f;
-    if (settings().stripMetadata && /^image\/(jpeg|webp)$/.test(f.type)) {
-      try { blob = await stripImageMetadata(f); stripped++; } catch { /* keep original */ }
+    if (settings().stripMetadata && /^image\/(jpeg|png|webp)$/.test(f.type)) {
+      try { blob = await stripImageMetadata(f); if (blob.size !== f.size) stripped++; } catch { /* keep original */ }
     }
     const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
     const target = vfs.uniquePath(destDir + (rel.includes('/') ? '/' + dirname('/' + rel).slice(1) : ''), basename(rel));
     const bytes = new Uint8Array(await blob.arrayBuffer());
     await vfs.writeBytes(target, bytes, f.type || mimeOf(f.name));
     out.push(target);
-  }
+  } catch { failed.push(f.name); }
+  // A dropped folder arrives as a file that can't be read.
+  if (failed.length) toast(`Could not import ${failed.length === 1 ? `“${failed[0]}”` : `${failed.length} files`}`, 'error', failed.length > 1 ? failed.slice(0, 5).join(', ') : undefined);
+  if (!out.length) return out;
   notify({
     appId: 'files',
     title: `Imported ${out.length} item${out.length > 1 ? 's' : ''}`,

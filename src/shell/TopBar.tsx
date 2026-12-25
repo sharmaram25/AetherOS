@@ -13,6 +13,7 @@ import { useTimers, timers } from '../kernel/scheduler';
 import { useNotify } from '../kernel/notify';
 import { useCryptoLog } from '../kernel/cryptolog';
 import { useVfs } from '../kernel/vfs';
+import { useDisplay } from '../lib/display';
 import { shell, useShell } from './store';
 import { useNow, cx, openMenuAt, type MenuItem } from '../ui';
 import { Logo } from './Logo';
@@ -60,6 +61,7 @@ export function TopBar() {
   const panel = useShell((s) => s.panel);
   const battery = useBattery();
   const online = useOnline();
+  const phone = useDisplay((s) => s.form === 'phone');
 
   const active = activeId ? wins[activeId] : null;
   const app = active ? getApp(active.appId) : null;
@@ -79,7 +81,7 @@ export function TopBar() {
 
   const appMenu: MenuItem[] = app && active ? [
     { header: app.name },
-    ...(app.single ? [] : [{ label: 'New window', onClick: () => { wm.open(app.id, undefined, { newWindow: true }); } }]),
+    ...(app.single ? [] : [{ label: 'New window', onClick: () => { wm.open(app.id); } }]),
     { label: 'Minimize', shortcut: 'Alt M', onClick: () => wm.minimize(active.id) },
     { label: active.state === 'maximized' ? 'Restore' : 'Maximize', shortcut: 'Alt ↑', onClick: () => wm.toggleMaximize(active.id) },
     { label: 'Move to workspace', submenu: Array.from({ length: WORKSPACES }, (_, i) => ({ label: `Workspace ${i + 1}`, checked: active.ws === i, onClick: () => wm.moveToWs(active.id, i) })) },
@@ -97,7 +99,7 @@ export function TopBar() {
     <div className="fixed top-0 left-0 right-0 glass-bar border-b border-line flex items-center px-2 text-[12.5px] z-50 select-none" style={{ height: TOPBAR_H }}>
       <BarBtn onClick={(e) => openMenuAt(e.currentTarget, sysMenu)} className="px-2"><Logo size={16} /></BarBtn>
       {app ? (
-        <BarBtn onClick={(e) => openMenuAt(e.currentTarget, appMenu)} className="font-semibold px-2">{app.name}</BarBtn>
+        <BarBtn onClick={(e) => openMenuAt(e.currentTarget, appMenu)} className="font-semibold px-2"><span className="truncate max-w-[calc(var(--vw)*28)]">{app.name}</span></BarBtn>
       ) : (
         <span className="font-semibold px-2">Desktop</span>
       )}
@@ -106,8 +108,8 @@ export function TopBar() {
         {Array.from({ length: WORKSPACES }, (_, i) => {
           const count = Object.values(wins).filter((w) => w.ws === i).length;
           return (
-            <button key={i} onClick={() => wm.switchWs(i)} title={`Workspace ${i + 1} (Alt ${i + 1})`}
-              className={cx('h-[18px] rounded-full transition-all duration-300 text-[10px] font-semibold flex items-center justify-center',
+            <button key={i} onClick={() => (phone ? wm.toggleOverview() : wm.switchWs(i))} title={`Workspace ${i + 1} (Alt ${i + 1})`}
+              className={cx(phone && i !== ws && 'hidden', 'h-[18px] rounded-full transition-all duration-300 text-[10px] font-semibold flex items-center justify-center',
                 i === ws ? 'w-7 bg-accent text-accent-fg' : count ? 'w-[18px] bg-active text-muted hover:bg-line-strong' : 'w-[18px] bg-hover text-faint hover:bg-active')}>
               {i + 1}
             </button>
@@ -136,11 +138,11 @@ export function TopBar() {
             </motion.button>
           )}
         </AnimatePresence>
-        {mode === 'guest' && <span className="h-[20px] px-2 rounded-full bg-warn/20 text-warn text-[11px] font-semibold flex items-center gap-1 mr-1"><Ghost size={11} /> Guest</span>}
+        {mode === 'guest' && <span className="h-[20px] px-2 rounded-full bg-warn/20 text-warn text-[11px] font-semibold flex items-center gap-1 mr-1"><Ghost size={11} /> <span className="@max-2xl/screen:hidden">Guest</span></span>}
         {!online && <BarBtn title="Offline — AetherOS keeps working" className="px-1.5"><WifiOff size={14} /></BarBtn>}
         {battery && (
-          <BarBtn title={`${Math.round(battery.level * 100)}%${battery.charging ? ' · charging' : ''}`} className="px-1.5 gap-1">
-            <BatIcon size={16} /><span className="text-[11px] text-muted tabular-nums">{Math.round(battery.level * 100)}%</span>
+          <BarBtn title={`${Math.round(battery.level * 100)}%${battery.charging ? ' · charging' : ''}`} className={cx('px-1.5 gap-1', phone && 'hidden')}>
+            <BatIcon size={16} /><span className="text-[11px] text-muted tabular-nums @max-3xl/screen:hidden">{Math.round(battery.level * 100)}%</span>
           </BarBtn>
         )}
         <ShieldIndicator mode={mode} external={external} />
@@ -151,7 +153,7 @@ export function TopBar() {
         </div>
         <BarBtn onClick={() => { shell.open('center'); useNotify.setState((s) => ({ history: s.history.map((h) => ({ ...h, read: true })) })); }} className={cx('px-2 gap-2 tabular-nums font-medium', panel === 'center' && 'bg-active')}>
           {dnd ? <BellOff size={13} className="text-muted" /> : unread > 0 ? <span className="relative"><Bell size={13} /><span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-accent" /></span> : null}
-          <span>{date}</span><span>{time}</span>
+          <span className="whitespace-nowrap @max-3xl/screen:hidden">{date}</span><span className="whitespace-nowrap">{time}</span>
         </BarBtn>
       </div>
     </div>

@@ -4,10 +4,10 @@ import {
   AlertTriangle, ChevronLeft, ChevronRight, Folder, FolderPlus, Home, Monitor, FileText, Image, Music, Video, Download, NotebookPen,
   ShieldQuestion, Camera, Mic, Bell, Clipboard, FolderLock, MapPin, Code2, File,
 } from 'lucide-react';
-import { useDialogs, type Dialog, type PickOpts } from '../kernel/dialog';
+import { useDialogs, cancelDialog, dialog, type Dialog, type PickOpts } from '../kernel/dialog';
 import { vfs, useVfs, type FsNode } from '../kernel/vfs';
 import { getApp } from '../kernel/registry';
-import { Button, Input, AppGlyph, cx } from '../ui';
+import { Button, Input, AppGlyph, InlineRename, cx } from '../ui';
 import { HOME, join, dirname, extname, prettyPath, validName, resolve, stem } from '../lib/path';
 import { kindOf } from '../lib/mime';
 
@@ -23,8 +23,8 @@ export function Dialogs() {
           initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}
         >
           <div className="absolute inset-0 bg-black/35 backdrop-blur-[2px]" />
-          <motion.div initial={{ scale: 0.95, y: 8 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.97 }} transition={{ type: 'spring', stiffness: 500, damping: 36 }} className="relative">
-            <DialogBody d={d} />
+          <motion.div initial={{ scale: 0.95, y: 8 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.97 }} transition={{ type: 'spring', stiffness: 500, damping: 36 }} className="relative max-w-[calc(var(--vw)*100-24px)]">
+            <Modal d={d} top={i === stack.length - 1}><DialogBody d={d} /></Modal>
           </motion.div>
         </motion.div>
       ))}
@@ -33,18 +33,48 @@ export function Dialogs() {
 }
 
 function Shell({ children, width = 420 }: { children: React.ReactNode; width?: number }) {
-  return <div className="glass rounded-2xl border border-line-strong shadow-[0_30px_80px_-12px_rgba(0,0,0,0.55)] overflow-hidden" style={{ width }}>{children}</div>;
+  return <div className="glass rounded-2xl border border-line-strong shadow-[0_30px_80px_-12px_rgba(0,0,0,0.55)] overflow-hidden max-w-full" style={{ width }}>{children}</div>;
 }
 
-function DialogBody({ d }: { d: Dialog }) {
+const FOCUSABLE = 'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), select, textarea, [tabindex="0"]';
+
+/** Keeps the keyboard inside the topmost dialog and gives focus back where it came from. */
+function Modal({ d, top, children }: { d: Dialog; top: boolean; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Captured during the first render, before autoFocus inside the dialog moves focus.
+  const [returnTo] = useState(() => document.activeElement as HTMLElement | null);
   useEffect(() => {
+    const el = ref.current;
+    if (el && !el.contains(document.activeElement)) (el.querySelector<HTMLElement>(FOCUSABLE) ?? el).focus();
+    return () => { if (returnTo?.isConnected && returnTo !== document.body) returnTo.focus({ preventScroll: true }); };
+  }, [returnTo]);
+
+  useEffect(() => {
+    if (!top) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); d.resolve(d.kind === 'confirm' ? false : d.kind === 'permission' ? 'deny' : null); }
+      if (document.querySelector('[data-menu]')) return;
+      if (e.key === 'Escape') {
+        // An inline rename inside the picker handles its own Escape.
+        if ((e.target as HTMLElement).getAttribute?.('aria-label') === 'New name') return;
+        e.preventDefault(); e.stopImmediatePropagation(); cancelDialog(d); return;
+      }
+      if (e.key !== 'Tab') return;
+      const items = [...ref.current!.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+      if (!items.length) { e.preventDefault(); return; }
+      const first = items[0], last = items[items.length - 1], cur = document.activeElement as HTMLElement;
+      const outside = !ref.current!.contains(cur);
+      if (e.shiftKey ? cur === first || outside : cur === last || outside) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [d]);
+  }, [d, top]);
 
+  const label = 'title' in d.opts && d.opts.title ? d.opts.title : d.kind === 'pick' ? 'Choose a file' : 'Permission request';
+  return <div ref={ref} role={d.kind === 'pick' ? 'dialog' : 'alertdialog'} aria-modal="true" aria-label={label} tabIndex={-1} className="outline-none">{children}</div>;
+}
+
+function DialogBody({ d }: { d: Dialog }) {
+  if (d.kind === 'choice') return <Choice d={d} />;
   if (d.kind === 'confirm' || d.kind === 'alert') return <Confirm d={d} />;
   if (d.kind === 'prompt') return <Prompt d={d} />;
   if (d.kind === 'permission') return <Permission d={d} />;
@@ -72,9 +102,27 @@ function Confirm({ d }: { d: Extract<Dialog, { kind: 'confirm' | 'alert' }> }) {
           </div>
         )}
       </div>
-      <div className="flex justify-end gap-2 px-6 pb-5">
-        {d.kind === 'confirm' && <Button onClick={() => d.resolve(false)}>{o.cancelLabel ?? 'Cancel'}</Button>}
-        <Button autoFocus={!o.requireText} variant={o.danger ? 'danger' : 'primary'} disabled={!ok} onClick={() => d.resolve(d.kind === 'confirm' ? true : undefined)}>{o.confirmLabel ?? 'OK'}</Button>
+      <div className="flex flex-wrap justify-end gap-2 px-6 pb-5">
+        {d.kind === 'confirm' && <Button autoFocus={o.danger && !o.requireText} onClick={() => d.resolve(false)}>{o.cancelLabel ?? 'Cancel'}</Button>}
+        <Button autoFocus={!o.requireText && !o.danger} variant={o.danger ? 'danger' : 'primary'} disabled={!ok} onClick={() => d.resolve(d.kind === 'confirm' ? true : undefined)}>{o.confirmLabel ?? 'OK'}</Button>
+      </div>
+    </Shell>
+  );
+}
+
+function Choice({ d }: { d: Extract<Dialog, { kind: 'choice' }> }) {
+  const o = d.opts;
+  return (
+    <Shell width={o.choices.length > 2 ? 500 : 440}>
+      <div className="p-6">
+        <div className="text-[15px] font-semibold">{o.title}</div>
+        {o.message && <div className="text-[13px] text-muted mt-1.5 whitespace-pre-line leading-relaxed">{o.message}</div>}
+      </div>
+      <div className="flex flex-wrap justify-end gap-2 px-6 pb-5">
+        <Button onClick={() => d.resolve(null)} className="mr-auto">{o.cancelLabel ?? 'Cancel'}</Button>
+        {o.choices.map((c) => (
+          <Button key={c.id} variant={c.variant === 'primary' ? 'primary' : 'secondary'} className={c.variant === 'danger' ? 'text-danger' : undefined} autoFocus={c.variant === 'primary'} onClick={() => d.resolve(c.id)}>{c.label}</Button>
+        ))}
       </div>
     </Shell>
   );
@@ -102,7 +150,7 @@ function Prompt({ d }: { d: Extract<Dialog, { kind: 'prompt' }> }) {
         <Input ref={ref} type={o.password ? 'password' : 'text'} value={v} placeholder={o.placeholder} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} className={cx('h-9', !o.label && 'mt-4', err && v && 'border-danger')} />
         <div className="h-4 mt-1 text-[11.5px] text-danger">{v && err}</div>
       </div>
-      <div className="flex justify-end gap-2 px-6 pb-5">
+      <div className="flex flex-wrap justify-end gap-2 px-6 pb-5">
         <Button onClick={() => d.resolve(null)}>Cancel</Button>
         <Button variant="primary" disabled={!!err} onClick={submit}>{o.confirmLabel ?? 'OK'}</Button>
       </div>
@@ -156,6 +204,8 @@ export function Picker({ opts, onDone }: { opts: PickOpts; onDone: (v: any) => v
   const [selected, setSelected] = useState<string[]>([]);
   const [name, setName] = useState(opts.defaultName ?? '');
   const nameRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
 
   const items = useMemo(() => vfs.list(dir, nodes).filter((n) => !n.name.startsWith('.')), [dir, nodes]);
   const allowed = (n: FsNode) => n.kind === 'dir' || opts.mode !== 'open' || !opts.extensions?.length || opts.extensions.includes(extname(n.name));
@@ -168,7 +218,7 @@ export function Picker({ opts, onDone }: { opts: PickOpts; onDone: (v: any) => v
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const go = (p: string) => { setHist((h) => [...h, dir]); setDir(p); setSelected([]); };
+  const go = (p: string) => { if (p === dir) return; setHist((h) => [...h, dir]); setDir(p); setSelected([]); };
   const back = () => { const h = [...hist]; const p = h.pop(); if (p) { setHist(h); setDir(p); } };
 
   const confirm = async () => {
@@ -184,7 +234,7 @@ export function Picker({ opts, onDone }: { opts: PickOpts; onDone: (v: any) => v
     const target = join(dir, n);
     if (vfs.exists(target)) {
       if (vfs.isDir(target)) { go(target); return; }
-      if (!window.confirm(`“${n}” already exists. Replace it?`)) return;
+      if (!(await dialog.confirm({ title: `Replace “${n}”?`, message: `A file with that name already exists in ${prettyPath(dir)}. Its current contents stay available in version history.`, confirmLabel: 'Replace', danger: true }))) return;
     }
     onDone(target);
   };
@@ -193,6 +243,25 @@ export function Picker({ opts, onDone }: { opts: PickOpts; onDone: (v: any) => v
     const p = vfs.uniquePath(dir, 'New Folder');
     await vfs.mkdir(p);
     setSelected([p]);
+    setRenaming(p);
+  };
+  const finishRename = async (path: string, next: string | null) => {
+    setRenaming(null);
+    if (next) setSelected([await vfs.rename(path, next)]);
+  };
+  // Arrow keys walk the list, Enter opens, Backspace goes up: the picker works without a mouse.
+  const onListKey = (e: React.KeyboardEvent) => {
+    if (renaming) return;
+    const usable = items.filter((n) => allowed(n) && (opts.mode !== 'folder' || n.kind === 'dir'));
+    const at = usable.findIndex((n) => n.path === selected[selected.length - 1]);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = usable[Math.max(0, Math.min(usable.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))];
+      if (n) { setSelected([n.path]); listRef.current?.querySelector(`[data-path="${CSS.escape(n.path)}"]`)?.scrollIntoView({ block: 'nearest' }); if (opts.mode === 'save' && n.kind === 'file') setName(n.name); }
+    } else if (e.key === 'Enter' && at >= 0) {
+      e.preventDefault();
+      if (usable[at].kind === 'dir') go(usable[at].path); else void confirm();
+    } else if (e.key === 'Backspace' && dir !== '/') { e.preventDefault(); go(dirname(dir)); }
   };
 
   const crumbs = dir.split('/').filter(Boolean);
@@ -200,7 +269,8 @@ export function Picker({ opts, onDone }: { opts: PickOpts; onDone: (v: any) => v
 
   return (
     <Shell width={760}>
-      <div className="flex h-[460px]">
+      {opts.title && <div className="px-4 pt-3 pb-1 text-[13px] font-semibold">{opts.title}</div>}
+      <div className="flex h-[460px] max-h-[calc(var(--vh)*80)]">
         <div className="w-44 shrink-0 border-r border-line p-2 space-y-0.5 bg-hover/50">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-faint px-2.5 pt-1 pb-2">Places</div>
           {PLACES.filter((p) => vfs.exists(p.path)).map((p) => (
@@ -225,7 +295,7 @@ export function Picker({ opts, onDone }: { opts: PickOpts; onDone: (v: any) => v
             </div>
             <button onClick={newFolder} title="New folder" className="w-7 h-7 rounded-lg hover:bg-hover flex items-center justify-center text-muted"><FolderPlus size={15} /></button>
           </div>
-          <div className="flex-1 overflow-y-auto p-1.5">
+          <div ref={listRef} tabIndex={0} onKeyDown={onListKey} className="flex-1 overflow-y-auto p-1.5 outline-none">
             {items.length === 0 && <div className="h-full flex items-center justify-center text-[12.5px] text-faint">This folder is empty</div>}
             {items.map((n) => {
               const ok = allowed(n);
@@ -234,6 +304,8 @@ export function Picker({ opts, onDone }: { opts: PickOpts; onDone: (v: any) => v
               return (
                 <button
                   key={n.path}
+                  data-path={n.path}
+                  tabIndex={-1}
                   disabled={!ok || (opts.mode === 'folder' && n.kind !== 'dir')}
                   onClick={(e) => {
                     if (opts.multiple && (e.ctrlKey || e.metaKey)) setSelected((s) => (s.includes(n.path) ? s.filter((x) => x !== n.path) : [...s, n.path]));
@@ -244,7 +316,9 @@ export function Picker({ opts, onDone }: { opts: PickOpts; onDone: (v: any) => v
                   className={cx('w-full flex items-center gap-2.5 h-8 px-2.5 rounded-lg text-[13px] text-left disabled:opacity-35', sel ? 'bg-accent text-accent-fg' : 'hover:bg-hover')}
                 >
                   <K size={15} className={sel ? '' : n.kind === 'dir' ? 'text-sky-500' : 'text-muted'} />
-                  <span className="flex-1 truncate">{n.name}</span>
+                  {renaming === n.path
+                    ? <InlineRename value={n.name} selectStem={false} onDone={(v) => void finishRename(n.path, v)} validate={(v) => validName(v) ?? (vfs.exists(join(dir, v)) ? 'Already exists' : null)} />
+                    : <span className="flex-1 truncate">{n.name}</span>}
                   {n.kind === 'dir' && <ChevronRight size={13} className="opacity-50" />}
                 </button>
               );
@@ -254,7 +328,7 @@ export function Picker({ opts, onDone }: { opts: PickOpts; onDone: (v: any) => v
             {opts.mode === 'save' ? (
               <Input ref={nameRef} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && confirm()} placeholder="File name" className="flex-1" />
             ) : (
-              <div className="flex-1 text-[12px] text-muted truncate">{opts.title ?? (opts.mode === 'folder' ? `Choose a folder · ${prettyPath(selected[0] ?? dir)}` : selected.length ? selected.map((s) => s.split('/').pop()).join(', ') : opts.extensions?.length ? `Supported: ${opts.extensions.join(', ')}` : 'Select a file')}</div>
+              <div className="flex-1 text-[12px] text-muted truncate">{(opts.mode === 'folder' ? `Choose a folder · ${prettyPath(selected[0] ?? dir)}` : selected.length ? selected.map((s) => s.split('/').pop()).join(', ') : opts.extensions?.length ? `Supported: ${opts.extensions.join(', ')}` : 'Select a file')}</div>
             )}
             <Button onClick={() => onDone(null)}>Cancel</Button>
             <Button variant="primary" disabled={!canConfirm} onClick={confirm}>{opts.mode === 'save' ? 'Save' : opts.mode === 'folder' ? 'Choose' : 'Open'}</Button>
@@ -265,4 +339,4 @@ export function Picker({ opts, onDone }: { opts: PickOpts; onDone: (v: any) => v
   );
 }
 
-export { dirname };
+

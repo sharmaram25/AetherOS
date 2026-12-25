@@ -68,12 +68,12 @@ export function LockScreen() {
   return (
     <div className="absolute inset-0 flex flex-col items-center select-none" onClick={() => !needsPass && submit()}>
       <div className="absolute inset-0 bg-black/30 backdrop-blur-[40px]" />
-      <motion.div initial={{ y: -20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.05, duration: 0.5 }} className="relative mt-[12vh] text-center text-white">
+      <motion.div initial={{ y: -20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.05, duration: 0.5 }} className="relative mt-[calc(var(--vh)*12)] text-center text-white">
         <div className="text-[19px] font-medium text-white/75">{date}</div>
         <div className="text-[112px] leading-none font-semibold tracking-[-0.04em] mt-1" style={{ fontFeatureSettings: '"tnum"' }}>{time}</div>
       </motion.div>
 
-      <motion.div initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.12, duration: 0.5 }} className="relative mt-auto mb-[14vh] flex flex-col items-center text-white">
+      <motion.div initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.12, duration: 0.5 }} className="relative mt-auto mb-[calc(var(--vh)*14)] flex flex-col items-center text-white">
         <div className="w-[84px] h-[84px] rounded-full flex items-center justify-center text-[34px] font-semibold shadow-2xl ring-4 ring-white/15" style={{ background: `linear-gradient(145deg, ${avatarColor}, ${avatarColor}99)` }}>
           {(userName[0] || 'A').toUpperCase()}
         </div>

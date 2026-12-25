@@ -16,6 +16,8 @@ import { useCryptoLog, type CryptoEvent } from '../kernel/cryptolog';
 import { wm } from '../kernel/windows';
 import { formatBytes } from '../lib/mime';
 import { timeAgo } from '../lib/format';
+import { SplitView } from '../ui/split';
+import { useNav } from '../kernel/router';
 import { AppGlyph, Badge, Button, Card, Empty, Segmented, cx } from '../ui';
 
 type Tab = 'overview' | 'monitor' | 'permissions' | 'activity' | 'network' | 'encryption';
@@ -23,6 +25,7 @@ type Tab = 'overview' | 'monitor' | 'permissions' | 'activity' | 'network' | 'en
 export default function Shield({ win }: AppProps) {
   const [tab, setTab] = useState<Tab>((win.data?.tab as Tab) ?? 'overview');
   useEffect(() => { if (win.data?.tab) setTab(win.data.tab); }, [win.data?._n]); // eslint-disable-line react-hooks/exhaustive-deps
+  useNav(win.id, tab, setTab, tab);
   const tabs: { id: Tab; label: string; icon: typeof Gauge }[] = [
     { id: 'overview', label: 'Overview', icon: Gauge },
     { id: 'monitor', label: 'Crypto monitor', icon: Cpu },
@@ -32,8 +35,7 @@ export default function Shield({ win }: AppProps) {
     { id: 'encryption', label: 'Encryption', icon: Lock },
   ];
   return (
-    <div className="h-full flex">
-      <div className="w-[200px] shrink-0 border-r border-line bg-hover/40 p-2 flex flex-col gap-0.5">
+    <SplitView width={200} title={tabs.find((t) => t.id === tab)?.label} closeOn={tab} sidebar={<>
         <div className="flex items-center gap-2.5 px-2.5 py-3 mb-1">
           <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500 to-blue-500 flex items-center justify-center text-white"><ShieldCheck size={19} /></div>
           <div><div className="font-semibold text-[13.5px]">Shield</div><div className="text-[11px] text-muted">Privacy center</div></div>
@@ -45,9 +47,9 @@ export default function Shield({ win }: AppProps) {
         ))}
         <div className="flex-1" />
         <Button variant="secondary" icon={Lock} onClick={() => session.lock()} className="mx-1 mb-1">Lock now</Button>
-      </div>
-      <div className="flex-1 overflow-y-auto">
-        <div className="max-w-[720px] mx-auto p-7">
+      </>}>
+      <div className="h-full overflow-y-auto">
+        <div className="max-w-[720px] mx-auto p-7 @max-xl/app:p-4">
           {tab === 'overview' && <Overview go={setTab} />}
           {tab === 'monitor' && <CryptoMonitor />}
           {tab === 'permissions' && <Permissions />}
@@ -56,7 +58,7 @@ export default function Shield({ win }: AppProps) {
           {tab === 'encryption' && <Encryption />}
         </div>
       </div>
-    </div>
+    </SplitView>
   );
 }
 

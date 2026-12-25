@@ -1,13 +1,14 @@
-import React, { Component, Suspense, useEffect, useRef, useState } from 'react';
+import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Minus, Square, X, Copy, RotateCcw, AlertTriangle } from 'lucide-react';
-import { wm, useWindows, zoneRect, workArea, TOPBAR_H, WORKSPACES, type Win, type SnapZone, type Rect } from '../kernel/windows';
-import { getApp } from '../kernel/registry';
-import { AppGlyph, Button, Spinner, WinContext, cx, openMenu, type MenuItem } from '../ui';
+import { Minus, Square, X, Copy, RotateCcw, AlertTriangle, CloudOff } from 'lucide-react';
+import { wm, useWindows, zoneRect, workArea, fitRect, TOPBAR_H, WORKSPACES, MIN_W, MIN_H, type Win, type SnapZone, type Rect } from '../kernel/windows';
+import { getApp, LoadError, reloadApp } from '../kernel/registry';
+import { AppGlyph, Button, Empty, Spinner, WinContext, cx, openMenu, type MenuItem } from '../ui';
 import { useSettings } from '../kernel/settings';
 import { detent } from '../lib/sound';
+import { track } from '../lib/gesture';
+import { at, display, rectOf, useDisplay } from '../lib/display';
 
-const MIN_W = 320, MIN_H = 220;
 const MAGNET = 12;          // px: edges closer than this stick together
 const FLICK = 1.4;          // px/ms: release speed that throws a window into a snap zone
 
@@ -38,12 +39,16 @@ function attract(pos: number, size: number, lines: { v: number; lo: number; hi: 
   return best;
 }
 
-class AppBoundary extends Component<{ children: React.ReactNode; name: string; onRestart: () => void }, { error: Error | null }> {
+class AppBoundary extends Component<{ children: React.ReactNode; name: string; id: string; onRestart: () => void }, { error: Error | null }> {
   state = { error: null as Error | null };
   static getDerivedStateFromError(error: Error) { return { error }; }
   componentDidCatch(error: Error) { console.error('[app crash]', error); }
   render() {
     if (!this.state.error) return this.props.children;
+    if (this.state.error instanceof LoadError) {
+      const again = () => { reloadApp(this.props.id); this.setState({ error: null }); this.props.onRestart(); };
+      return <Empty icon={CloudOff} title={`${this.props.name} couldn’t be loaded`} body={navigator.onLine ? 'The connection was interrupted, or AetherOS has been updated since you opened it. If trying again doesn’t help, reload the page.' : 'You’re offline, and this app hasn’t been opened on this device yet.'} action={<Button variant="primary" icon={RotateCcw} onClick={again}>Try again</Button>} />;
+    }
     return (
       <div className="h-full flex flex-col items-center justify-center gap-3 p-8 text-center">
         <div className="w-12 h-12 rounded-2xl bg-danger/15 text-danger flex items-center justify-center"><AlertTriangle size={22} /></div>
@@ -56,7 +61,7 @@ class AppBoundary extends Component<{ children: React.ReactNode; name: string; o
 }
 
 function snapZoneAt(x: number, y: number): SnapZone | null {
-  const W = window.innerWidth, H = window.innerHeight, edge = 6, corner = 60;
+  const { w: W, h: H } = display(), edge = 6, corner = 60;
   const left = x <= edge, right = x >= W - edge, top = y <= TOPBAR_H + 2;
   if ((left && y < TOPBAR_H + corner) || (top && x < corner)) return 'top-left';
   if ((right && y < TOPBAR_H + corner) || (top && x > W - corner)) return 'top-right';
@@ -76,14 +81,15 @@ export const useSnapPreview = (() => {
   };
 })();
 
-interface Props { win: Win; z: number; active: boolean; overviewRect?: Rect | null; currentWs: number }
+interface Props { win: Win; z: number; active: boolean; overviewRect?: Rect | null; currentWs: number; picked?: boolean }
 
-export const WindowFrame = React.memo(function WindowFrame({ win, z, active, overviewRect, currentWs }: Props) {
+export const WindowFrame = React.memo(function WindowFrame({ win, z, active, overviewRect, currentWs, picked }: Props) {
   const app = getApp(win.appId);
   const ref = useRef<HTMLDivElement>(null);
   const [restartKey, setRestartKey] = useState(0);
   const [geomAnim, setGeomAnim] = useState(false);
   const reducedMotion = useSettings((s) => s.reducedMotion);
+  const screenW = useDisplay((s) => s.w);
   const overview = !!overviewRect;
   const maximized = win.state === 'maximized';
   const hidden = win.state === 'minimized';
@@ -119,7 +125,7 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
     if ((e.target as HTMLElement).closest('button, input, [data-no-drag]')) return;
     wm.focus(win.id);
     const el = ref.current!;
-    const startX = e.clientX, startY = e.clientY;
+    const { x: startX, y: startY } = at(e);
     let base = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
     let moved = false;
     let zone: SnapZone | null = null;
@@ -128,11 +134,12 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
     const lines = magnetLines(win.id);
     const trail: { x: number; y: number; t: number }[] = [];
     const sounds = useSettings.getState().sounds;
+    const origin = { x: win.x, y: win.y, w: win.w, h: win.h, snap: win.snap, state: win.state, restore: win.restore };
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     document.body.classList.add('dragging-window');
 
     const move = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX, dy = ev.clientY - startY;
+      const p = at(ev), dx = p.x - startX, dy = p.y - startY;
       if (!moved && Math.hypot(dx, dy) < 4) return;
       if (!moved) {
         moved = true;
@@ -147,7 +154,7 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
           el.style.height = `${r.h}px`;
         }
       }
-      trail.push({ x: ev.clientX, y: ev.clientY, t: ev.timeStamp });
+      trail.push({ x: p.x, y: p.y, t: ev.timeStamp });
       if (trail.length > 6) trail.shift();
       let nx = base.x + dx;
       let ny = Math.max(TOPBAR_H, base.y + dy);
@@ -162,16 +169,23 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
       }
       pos = { x: nx, y: ny };
       el.style.transform = `translate3d(${nx}px, ${ny}px, 0)`;
-      const z = snapZoneAt(ev.clientX, ev.clientY);
+      const z = snapZoneAt(p.x, p.y);
       if (z !== zone) { zone = z; useSnapPreview.set(z); }
     };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
+    const end = ({ cancelled }: { cancelled: boolean }) => {
       document.body.classList.remove('dragging-window');
       el.classList.remove('window-lifted');
       useSnapPreview.set(null);
       if (!moved) return;
+      if (cancelled) {
+        // Escape: put the window back exactly where it was.
+        wm.setBounds(win.id, origin as Partial<Win>);
+        const r = origin.state === 'maximized' ? workArea() : origin;
+        el.style.transform = `translate3d(${r.x}px, ${r.y}px, 0)`;
+        el.style.width = `${r.w}px`;
+        el.style.height = `${r.h}px`;
+        return;
+      }
       // Flick: a fast release throws the window toward the edge it was heading for.
       if (!zone && trail.length >= 2) {
         const a = trail[0], b = trail[trail.length - 1];
@@ -184,13 +198,13 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
       }
       if (zone) { wm.snap(win.id, zone); detent('snap', sounds); }
       else {
-        const nx = Math.min(window.innerWidth - 80, Math.max(80 - base.w, pos.x));
-        const ny = Math.min(window.innerHeight - 40, Math.max(TOPBAR_H, pos.y));
-        wm.setBounds(win.id, { x: nx, y: ny });
+        const r = fitRect({ ...base, ...pos });
+        wm.setBounds(win.id, { x: r.x, y: r.y });
+        // React skips the DOM update when the clamped position equals the old one.
+        el.style.transform = `translate3d(${r.x}px, ${r.y}px, 0)`;
       }
     };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    track(e, { move, end });
   };
 
   /* ---------- Resizing ---------- */
@@ -200,13 +214,13 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
     e.preventDefault();
     wm.focus(win.id);
     const el = ref.current!;
-    const sx = e.clientX, sy = e.clientY;
+    const { x: sx, y: sy } = at(e);
     const b = { ...rect };
     let out = { ...b };
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     document.body.classList.add('dragging-window');
     const move = (ev: PointerEvent) => {
-      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      const p = at(ev), dx = p.x - sx, dy = p.y - sy;
       let { x, y, w, h } = b;
       if (dir.includes('e')) w = Math.max(minW, b.w + dx);
       if (dir.includes('s')) h = Math.max(minH, b.h + dy);
@@ -217,14 +231,16 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
     };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
+    let resized = false;
+    const end = ({ cancelled }: { cancelled: boolean }) => {
       document.body.classList.remove('dragging-window');
-      wm.setBounds(win.id, { ...out, snap: null, state: 'normal' } as Partial<Win>);
+      if (cancelled) {
+        el.style.transform = `translate3d(${b.x}px, ${b.y}px, 0)`;
+        el.style.width = `${b.w}px`;
+        el.style.height = `${b.h}px`;
+      } else if (resized) wm.setBounds(win.id, { ...out, snap: null, state: 'normal', restore: undefined } as Partial<Win>);
     };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    track(e, { move: (ev) => { resized = true; move(ev); }, end });
   };
 
   const titleMenu = (e: React.MouseEvent) => {
@@ -237,19 +253,29 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
       { label: 'Snap to quarter', submenu: (['top-left', 'top-right', 'bottom-left', 'bottom-right'] as SnapZone[]).map((z) => ({ label: z.replace('-', ' ').replace(/\b\w/g, (c) => c.toUpperCase()), onClick: () => wm.snap(win.id, z) })) },
       { label: 'Move to workspace', submenu: Array.from({ length: WORKSPACES }, (_, i) => ({ label: `Workspace ${i + 1}`, checked: win.ws === i, onClick: () => wm.moveToWs(win.id, i) })) },
       { separator: true },
-      ...(app.single ? [] : [{ label: 'New window', onClick: () => { wm.open(win.appId, undefined, { newWindow: true }); } }]),
+      ...(app.single ? [] : [{ label: 'New window', onClick: () => { wm.open(win.appId); } }]),
       { label: 'Close', icon: X, shortcut: 'Alt Q', danger: true, onClick: () => wm.close(win.id) },
     ];
     openMenu(e, items);
   };
 
-  const wsOffset = (win.ws - currentWs) * (window.innerWidth + 40);
+  // Minimizing sends a window into its own dock icon, so it's clear where to find it again.
+  const tuck = useMemo(() => {
+    const el = hidden ? document.querySelector(`[data-app="${CSS.escape(win.appId)}"]`) : null;
+    const icon = el && rectOf(el);
+    if (!icon) return { x: 0, y: display().h - rect.y - rect.h / 2, scale: 0.55 };
+    return { x: icon.left + icon.width / 2 - rect.x - rect.w / 2, y: icon.top + icon.height / 2 - rect.y - rect.h / 2, scale: Math.max(0.04, icon.width / rect.w) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hidden]);
+  const wsOffset = (win.ws - currentWs) * (screenW + 40);
   const radius = maximized && !overview ? 0 : 'var(--radius-window)';
 
   return (
     <div
       ref={ref}
       data-win={win.id}
+      role="region"
+      aria-label={win.title}
       className={cx('absolute left-0 top-0', (hidden || offWs) && !overview && 'pointer-events-none')}
       style={{
         transform,
@@ -263,14 +289,15 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
       onPointerDownCapture={() => { if (!active && !overview) wm.focus(win.id); }}
     >
       <motion.div
+        data-win-body
         className={cx('w-full h-full flex flex-col overflow-hidden window-glass', overview && 'cursor-pointer')}
-        style={{ borderRadius: radius, boxShadow: active ? 'var(--shadow-window)' : 'var(--shadow-window-inactive)' }}
+        style={{ borderRadius: radius, boxShadow: picked ? '0 0 0 5px var(--accent), var(--shadow-window)' : active ? 'var(--shadow-window)' : 'var(--shadow-window-inactive)' }}
         initial={{ opacity: 0, scale: 0.94, y: 12 }}
         animate={{
           opacity: hidden && !overview ? 0 : 1,
-          scale: hidden && !overview ? 0.55 : 1,
-          y: hidden && !overview ? window.innerHeight - rect.y - rect.h / 2 : 0,
-          x: overview ? 0 : wsOffset,
+          scale: hidden && !overview ? tuck.scale : 1,
+          y: hidden && !overview ? tuck.y : 0,
+          x: overview ? 0 : wsOffset + (hidden ? tuck.x : 0),
         }}
         exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.16 } }}
         transition={reducedMotion ? { duration: 0 } : { type: 'spring', stiffness: 420, damping: 36, mass: 0.8, opacity: { duration: 0.18 } }}
@@ -278,11 +305,12 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
       >
         {/* Title bar */}
         <div
-          className={cx('h-[38px] shrink-0 flex items-center gap-2 pl-3 pr-1.5 select-none border-b transition-colors', active ? 'border-line' : 'border-transparent')}
+          className={cx('h-[38px] shrink-0 flex items-center gap-2 pl-3 pr-1.5 select-none touch-none border-b transition-colors', active ? 'border-line' : 'border-transparent')}
           style={{ background: 'var(--chrome)' }}
           onPointerDown={startDrag}
           onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest('button')) wm.toggleMaximize(win.id); }}
           onContextMenu={titleMenu}
+          onAuxClick={(e) => { if (e.button === 1) wm.close(win.id); }}
         >
           <AppGlyph app={app} size={18} />
           <div className={cx('flex-1 truncate text-[12.5px] font-medium transition-opacity', active ? 'opacity-100' : 'opacity-55')}>{win.title}</div>
@@ -294,9 +322,9 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
         </div>
 
         {/* Content */}
-        <div className={cx('flex-1 min-h-0 relative app-content', overview && 'pointer-events-none')}>
+        <div className={cx('flex-1 min-h-0 relative app-content @container/app', overview && 'pointer-events-none')}>
           <WinContext.Provider value={win}>
-            <AppBoundary name={app.name} onRestart={() => setRestartKey((k) => k + 1)}>
+            <AppBoundary name={app.name} id={win.appId} onRestart={() => setRestartKey((k) => k + 1)}>
               <Suspense fallback={<div className="h-full flex items-center justify-center"><Spinner size={22} /></div>}>
                 <AppComp key={restartKey} win={win} />
               </Suspense>
@@ -306,9 +334,17 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
       </motion.div>
 
       {overview && (
+        <>
+        <button
+          aria-label={`Close ${win.title}`}
+          onClick={(e) => { e.stopPropagation(); wm.close(win.id); }}
+          className="absolute z-20 w-7 h-7 rounded-full glass border border-line-strong shadow-lg flex items-center justify-center text-muted hover:bg-danger hover:text-white transition-colors"
+          style={{ left: 0, top: 0, transform: `translate(-30%, -30%) scale(${rect.w / overviewRect!.w})`, transformOrigin: 'center' }}
+        ><X size={14} /></button>
         <div className="absolute left-0 right-0 flex justify-center pointer-events-none" style={{ top: '100%', transform: `scale(${1 / (overviewRect!.w / rect.w)})`, transformOrigin: 'top center' }}>
           <div className="mt-3 px-3 py-1 rounded-full glass text-[12.5px] font-medium border border-line max-w-[300px] truncate">{win.title}</div>
         </div>
+        </>
       )}
 
       {/* Resize handles */}
@@ -318,7 +354,7 @@ export const WindowFrame = React.memo(function WindowFrame({ win, z, active, ove
             <div
               key={d}
               onPointerDown={startResize(d)}
-              className="absolute z-10"
+              className="absolute z-10 touch-none"
               style={{
                 ...(d.includes('n') ? { top: -4 } : d.includes('s') ? { bottom: -4 } : { top: 8, bottom: 8 }),
                 ...(d.includes('w') ? { left: -4 } : d.includes('e') ? { right: -4 } : { left: 8, right: 8 }),

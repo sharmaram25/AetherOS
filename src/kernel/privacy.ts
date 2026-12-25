@@ -57,8 +57,21 @@ export function clearAccessLog() {
 
 const sessionGrants = new Set<string>();
 
+const asking = new Map<string, Promise<boolean>>();
+
 /** Ask the user (once, or remembered) whether `appId` may use `perm`. */
-export async function requestPermission(appId: string, perm: Perm, reason?: string): Promise<boolean> {
+export function requestPermission(appId: string, perm: Perm, reason?: string): Promise<boolean> {
+  // An app calling in a loop gets one question, not a stack of dialogs.
+  const key = `${appId}:${perm}`;
+  let job = asking.get(key);
+  if (!job) {
+    job = decide(appId, perm, reason).finally(() => asking.delete(key));
+    asking.set(key, job);
+  }
+  return job;
+}
+
+async function decide(appId: string, perm: Perm, reason?: string): Promise<boolean> {
   const stored = privacyData().grants[appId]?.[perm];
   if (stored === 'granted' || sessionGrants.has(`${appId}:${perm}`)) {
     logAccess(appId, perm, true);
@@ -72,12 +85,20 @@ export async function requestPermission(appId: string, perm: Perm, reason?: stri
   const answer = await dialog.permission({ appId, appName, perm: PERM_LABEL[perm], reason });
   if (answer === 'always') setGrant(appId, perm, 'granted');
   if (answer === 'once') sessionGrants.add(`${appId}:${perm}`);
-  logAccess(appId, perm, answer !== 'deny');
-  return answer !== 'deny';
+  // Anything but an explicit yes (including a dismissed dialog) is a no.
+  const ok = answer === 'always' || answer === 'once';
+  logAccess(appId, perm, ok);
+  return ok;
 }
 
 export function resetSessionGrants() {
   sessionGrants.clear();
+}
+
+/** Forget everything decided about an app (used when it's uninstalled). */
+export function forgetApp(appId: string) {
+  for (const k of [...sessionGrants]) if (k.startsWith(appId + ':')) sessionGrants.delete(k);
+  setAppData<PrivacyData>(KEY, (p) => { const { [appId]: _gone, ...grants } = p.grants; return { ...p, grants }; }, EMPTY);
 }
 
 /* ---------- Live sensor indicators ---------- */
@@ -106,6 +127,7 @@ export function trackStream(appId: string, stream: MediaStream): () => void {
 
 /* ---------- Clipboard hygiene ---------- */
 let clipTimer: ReturnType<typeof setTimeout> | null = null;
+let clipSecret: string | null = null;
 
 /** Copy text; if `sensitive`, auto-clear the clipboard after the configured delay. */
 export async function copyText(text: string, opts: { sensitive?: boolean; appId?: string } = {}) {
@@ -125,12 +147,18 @@ export async function copyText(text: string, opts: { sensitive?: boolean; appId?
   const secs = settings().clipboardClearSeconds;
   if (opts.sensitive && secs > 0) {
     if (clipTimer) clearTimeout(clipTimer);
-    clipTimer = setTimeout(async () => {
+    const clear = async () => {
+      // Browsers only allow clipboard access while focused: if we aren't, wait until we are.
+      if (!document.hasFocus()) { window.addEventListener('focus', () => void clear(), { once: true }); return; }
+      if (clipSecret !== text) return; // a newer secret has its own timer
+      clipSecret = null;
       try {
         const cur = await navigator.clipboard.readText().catch(() => text);
         if (cur === text) await navigator.clipboard.writeText('');
-      } catch { /* focus required; ignore */ }
-    }, secs * 1000);
+      } catch { /* clipboard access refused */ }
+    };
+    clipSecret = text;
+    clipTimer = setTimeout(() => void clear(), secs * 1000);
   }
 }
 
@@ -150,7 +178,8 @@ export function startNetworkMonitor() {
       if (!e.name || e.name.startsWith('data:') || e.name.startsWith('blob:')) continue;
       let host = '';
       try { host = new URL(e.name).host; } catch { continue; }
-      const external = !e.name.startsWith(origin);
+      // Compare parsed origins: a prefix test would treat https://site.example.evil.com as ours.
+      const external = new URL(e.name).origin !== origin;
       fresh.push({ t: performance.timeOrigin + e.startTime, url: e.name, host, external, type: e.initiatorType, size: e.transferSize || 0 });
     }
     if (!fresh.length) return;

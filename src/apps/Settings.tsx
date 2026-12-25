@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   User, Palette, Monitor, ShieldCheck, Bell, HardDrive, Keyboard, Info, Check, Moon, Sun, SunMoon, Upload, Image as ImageIcon, KeyRound,
   Lock, Download, RotateCcw, Trash2, AlertTriangle, Search, Eye, Clipboard, Camera, Link2, Timer, Sparkles, Droplets, Accessibility,
 } from 'lucide-react';
 import type { AppProps } from '../kernel/registry';
-import { useSettings, ACCENTS, type ThemePref } from '../kernel/settings';
+import { useSettings, ACCENTS, DEFAULT_PINNED, type ThemePref } from '../kernel/settings';
 import { useSession } from '../kernel/session';
 import { rekeyVault, verifyPassphrase, destroyEverything, readHeader } from '../kernel/vault';
 import { vfs, useVfs } from '../kernel/vfs';
@@ -13,15 +13,21 @@ import { dialog } from '../kernel/dialog';
 import { toast, notify } from '../kernel/notify';
 import { writeBackup, openBackupSink, backupFileName, readBackupInfo, restoreBackup } from '../kernel/backup';
 import { resetAppDataCache, flushAppData } from '../kernel/appdata';
+import { applyUpdate, checkForUpdate, useOffline } from '../kernel/offline';
 import { loadInstalledApps } from '../sdk/apps';
 import { loadPrivacy } from '../kernel/privacy';
 import { importHostFiles, pickHostFiles } from '../kernel/launcher';
 import { WALLPAPERS } from '../shell/Wallpaper';
 import { shell } from '../shell/store';
+import { emptyTrash } from '../shell/commands';
 import { Logo } from '../shell/Logo';
 import { strength } from '../lib/strength';
 import { formatBytes, kindOf } from '../lib/mime';
-import { HOME } from '../lib/path';
+import { HOME, TRASH, prettyPath } from '../lib/path';
+import { VERSION, VERSION_SHORT } from '../lib/version';
+import { SplitView } from '../ui/split';
+import { useNav } from '../kernel/router';
+import { useDisplay } from '../lib/display';
 import { Button, Card, Row, Switch, Slider, Select, Segmented, Input, Badge, cx, useObjectUrl } from '../ui';
 
 const PAGES = [
@@ -36,26 +42,30 @@ const PAGES = [
   { id: 'about', label: 'About', icon: Info },
 ] as const;
 type PageId = (typeof PAGES)[number]['id'];
+const isPage = (v: unknown): v is PageId => PAGES.some((p) => p.id === v);
 
 export default function Settings({ win }: AppProps) {
-  const [page, setPage] = useState<PageId>((win.data?.page as PageId) ?? 'appearance');
+  const [page, setPage] = useState<PageId>(isPage(win.data?.page) ? win.data.page : 'appearance');
   const [q, setQ] = useState('');
-  useEffect(() => { if (win.data?.page) setPage(win.data.page); }, [win.data?._n]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (isPage(win.data?.page)) setPage(win.data.page); }, [win.data?._n]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useNav(win.id, page, setPage, page);
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => { scroller.current?.scrollTo(0, 0); }, [page]);
 
   const filtered = PAGES.filter((p) => p.label.toLowerCase().includes(q.toLowerCase()));
 
   return (
-    <div className="h-full flex">
-      <div className="w-[210px] shrink-0 border-r border-line bg-hover/40 p-2 flex flex-col gap-0.5">
+    <SplitView title={PAGES.find((p) => p.id === page)?.label} closeOn={page} sidebar={<>
         <div className="p-1 pb-2"><Input icon={Search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" className="h-7" /></div>
         {filtered.map((p) => (
           <button key={p.id} onClick={() => setPage(p.id)} className={cx('flex items-center gap-2.5 h-8 px-2.5 rounded-lg text-[13px] text-left transition-colors', page === p.id ? 'bg-accent text-accent-fg font-medium' : 'text-fg hover:bg-hover')}>
             <p.icon size={15} className={page === p.id ? '' : 'text-muted'} /> {p.label}
           </button>
         ))}
-      </div>
-      <div className="flex-1 overflow-y-auto">
-        <div className="max-w-[660px] mx-auto p-7 space-y-6">
+      </>}>
+      <div ref={scroller} className="h-full overflow-y-auto">
+        <div className="max-w-[660px] mx-auto p-7 @max-xl/app:p-4 space-y-6">
           <h1 className="text-[22px] font-semibold tracking-tight">{PAGES.find((p) => p.id === page)?.label}</h1>
           {page === 'profile' && <ProfilePage />}
           {page === 'appearance' && <AppearancePage />}
@@ -68,7 +78,7 @@ export default function Settings({ win }: AppProps) {
           {page === 'about' && <AboutPage />}
         </div>
       </div>
-    </div>
+    </SplitView>
   );
 }
 
@@ -118,6 +128,27 @@ function CustomThumb({ path, active, onClick }: { path: string; active: boolean;
   );
 }
 
+const SIZES = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+
+/** The automatic size suits the screen; this is the user's say on top of it. */
+function InterfaceSize() {
+  const { uiScale, set } = useSettings();
+  const d = useDisplay();
+  const i = SIZES.reduce((best, v, k) => (Math.abs(v - uiScale) < Math.abs(SIZES[best] - uiScale) ? k : best), 0);
+  const step = (n: number) => set({ uiScale: SIZES[Math.max(0, Math.min(SIZES.length - 1, i + n))] });
+  return (
+    <Group title="Display">
+      <Row title="Interface size" desc={`Fits itself to your screen automatically. Everything is drawn at ${Math.round(d.scale * 100)}% right now, giving you a ${Math.round(d.w)} × ${Math.round(d.h)} workspace.`}>
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" onClick={() => step(-1)} disabled={i === 0} aria-label="Smaller"><span className="text-[11px]">A</span></Button>
+          <button onClick={() => set({ uiScale: 1 })} title="Back to automatic" className="w-[86px] h-7 rounded-lg text-[12.5px] font-medium tabular-nums hover:bg-hover">{uiScale === 1 ? 'Automatic' : `${uiScale > 1 ? '+' : '−'}${Math.round(Math.abs(uiScale - 1) * 100)}%`}</button>
+          <Button size="sm" onClick={() => step(1)} disabled={i === SIZES.length - 1} aria-label="Larger"><span className="text-[15px]">A</span></Button>
+        </div>
+      </Row>
+    </Group>
+  );
+}
+
 function AppearancePage() {
   const s = useSettings();
   const nodes = useVfs((x) => x.nodes);
@@ -130,12 +161,13 @@ function AppearancePage() {
   };
   return (
     <>
+      <InterfaceSize />
       <Group title="Theme">
         <div className="p-4 grid grid-cols-3 gap-3">
           {([['light', 'Light', Sun], ['dark', 'Dark', Moon], ['auto', 'Automatic', SunMoon]] as [ThemePref, string, typeof Sun][]).map(([v, l, I]) => (
             <button key={v} onClick={() => s.set({ theme: v })} className="flex flex-col items-center gap-2 group">
               <div className={cx('w-full aspect-[16/10] rounded-xl border-2 overflow-hidden transition-all', s.theme === v ? 'border-accent' : 'border-line group-hover:border-line-strong')}
-                style={{ background: v === 'light' ? 'linear-gradient(135deg,#eef0f6,#d9def0)' : v === 'dark' ? 'linear-gradient(135deg,#14161f,#262a3a)' : 'linear-gradient(135deg,#eef0f6 50%,#14161f 50%)' }}>
+                style={{ backgroundImage: v === 'light' ? 'linear-gradient(135deg,#eef0f6,#d9def0)' : v === 'dark' ? 'linear-gradient(135deg,#14161f,#262a3a)' : 'linear-gradient(135deg,#eef0f6 50%,#14161f 50%)', backgroundOrigin: 'border-box' }}>
                 <div className="m-2.5 h-3 w-12 rounded-full" style={{ background: s.accent }} />
                 <div className={cx('mx-2.5 h-8 rounded-md', v === 'light' ? 'bg-white/80' : v === 'dark' ? 'bg-white/10' : 'bg-gradient-to-r from-white/80 to-white/10')} />
               </div>
@@ -144,7 +176,7 @@ function AppearancePage() {
           ))}
         </div>
         <Row title="Accent color">
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             {ACCENTS.map((c) => (
               <button key={c} onClick={() => s.set({ accent: c })} className="w-6 h-6 rounded-full flex items-center justify-center transition-transform hover:scale-110" style={{ background: c }}>
                 {s.accent === c && <Check size={13} className="text-white" />}
@@ -195,11 +227,15 @@ function DesktopPage() {
     <>
       <Group title="Dock">
         <Row title="Size"><div className="w-48"><Slider value={s.dockSize} min={36} max={72} onChange={(v) => s.set({ dockSize: v })} /></div></Row>
-        <Row title="Magnification" desc="Icons grow as you hover over the dock."><Switch checked={s.dockMagnify} onChange={(v) => s.set({ dockMagnify: v })} /></Row>
-        <Row title="Automatically hide">
-          <Select value={s.dockAutohide} onChange={(v) => s.set({ dockAutohide: v as typeof s.dockAutohide })} options={[{ value: 'never', label: 'Never' }, { value: 'maximized', label: 'When a window is maximized' }, { value: 'always', label: 'Always' }]} />
+        <Row title="Magnification" desc="Icons grow as you move along the dock.">
+          {s.dockMagnify && <div className="w-32"><Slider label="Magnification amount" value={s.dockZoom} min={1.1} max={2.2} step={0.05} onChange={(v) => s.set({ dockZoom: v })} /></div>}
+          <Switch checked={s.dockMagnify} onChange={(v) => s.set({ dockMagnify: v })} />
         </Row>
-        <Row title="Pinned apps" desc="Right-click any app in the dock to pin or unpin it."><Button size="sm" icon={RotateCcw} onClick={() => s.set({ pinned: ['files', 'notes', 'code', 'terminal', 'keychain', 'calendar', 'tasks', 'photos', 'cortex', 'store', 'settings'] })}>Reset</Button></Row>
+        <Row title="Position on screen"><Segmented size="sm" value={s.dockPosition} onChange={(v) => s.set({ dockPosition: v })} options={[{ value: 'left', label: 'Left' }, { value: 'bottom', label: 'Bottom' }, { value: 'right', label: 'Right' }]} /></Row>
+        <Row title="Automatically hide" desc={s.dockAutohide === 'never' ? 'Windows make room for the dock.' : 'Move the pointer to the screen edge to bring it back.'}>
+          <Select value={s.dockAutohide} onChange={(v) => s.set({ dockAutohide: v as typeof s.dockAutohide })} options={[{ value: 'never', label: 'Never' }, { value: 'maximized', label: 'Behind maximized or snapped windows' }, { value: 'overlap', label: 'When a window overlaps it' }, { value: 'always', label: 'Always' }]} />
+        </Row>
+        <Row title="Pinned apps" desc="Drag icons to rearrange them; pull one off the dock to unpin it."><Button size="sm" icon={RotateCcw} onClick={() => s.set({ pinned: DEFAULT_PINNED })}>Reset</Button></Row>
       </Group>
       <Group title="Desktop">
         <Row title="Show files on desktop" desc="Items in ~/Desktop appear as icons."><Switch checked={s.showDesktopIcons} onChange={(v) => s.set({ showDesktopIcons: v })} /></Row>
@@ -334,8 +370,10 @@ function StoragePage() {
     try {
       await flushAppData();
       await vfs.flush();
-      const n = await writeBackup(pw, sink, progress);
-      notify({ appId: 'settings', title: 'Backup created', body: `${n} files sealed with AES-256-GCM in streamed, tamper-evident frames.`, tone: 'success' });
+      const damaged: string[] = [];
+      const n = await writeBackup(pw, sink, progress, (p) => damaged.push(p));
+      if (damaged.length) notify({ appId: 'settings', tone: 'warn', title: `Backup created without ${damaged.length} damaged file${damaged.length > 1 ? 's' : ''}`, body: `${damaged.slice(0, 3).map(prettyPath).join(', ')}${damaged.length > 3 ? ` and ${damaged.length - 3} more` : ''} could not be read. The other ${n} files are in it.` });
+      else notify({ appId: 'settings', title: 'Backup created', body: `All ${n} files are in it, encrypted with your backup password.`, tone: 'success' });
     } catch (e) { toast((e as Error).message, 'error'); } finally { setBusy(null); }
   };
 
@@ -346,10 +384,11 @@ function StoragePage() {
       const info = await readBackupInfo(file);
       const pw = await dialog.prompt({ title: 'Restore backup', message: `Created ${info.created ? new Date(info.created).toLocaleString() : 'unknown'} · ${info.files ?? '?'} files${info.v === 2 ? ` · ${formatBytes(info.bytes)}` : ' · legacy format'}`, password: true, label: 'Backup password', confirmLabel: 'Restore' });
       if (!pw) return;
-      const replace = await dialog.confirm({ title: 'How should files be restored?', message: 'Merge keeps your current files and adds restored ones (renaming conflicts).\nReplace erases current files first — but only after the whole backup has been verified.', confirmLabel: 'Replace everything', cancelLabel: 'Merge', danger: true });
+      const how = await dialog.choice({ title: 'What should happen to the files you have now?', message: 'Keep them, and restored files are added next to them; when two have the same name, both stay.\nReplace them, and they are erased, but only once the whole backup has been checked.', choices: [{ id: 'replace', label: 'Replace them', variant: 'danger' }, { id: 'merge', label: 'Keep them', variant: 'primary' }] });
+      if (!how) return;
       setBusy('restore'); setPct(0);
       await flushAppData();
-      const n = await restoreBackup(file, pw, replace ? 'replace' : 'merge', false, progress);
+      const n = await restoreBackup(file, pw, how as 'replace' | 'merge', false, progress);
       await vfs.flush();
       // App state files were replaced underneath the in-memory caches: reload them.
       resetAppDataCache();
@@ -392,8 +431,8 @@ function StoragePage() {
         </Group>
       )}
       <Group title="Danger zone">
-        <Row icon={Trash2} title="Empty Trash"><Button size="sm" onClick={async () => { await vfs.emptyTrash(); toast('Trash emptied', 'success'); }}>Empty</Button></Row>
-        <Row icon={AlertTriangle} title="Erase all content and settings" desc="Crypto-shreds your vault. Irreversible."><Button size="sm" variant="danger" onClick={erase}>Erase…</Button></Row>
+        <Row icon={Trash2} title="Empty Trash"><Button size="sm" disabled={!vfs.list(TRASH).length} onClick={() => void emptyTrash()}>Empty</Button></Row>
+        <Row icon={AlertTriangle} title="Erase all content and settings" desc="Destroys the encryption key and every file. Nothing can bring them back."><Button size="sm" variant="danger" onClick={erase}>Erase…</Button></Row>
       </Group>
     </>
   );
@@ -422,16 +461,22 @@ function KeyboardPage() {
 
 function AboutPage() {
   const [created, setCreated] = useState<number | null>(null);
+  const offline = useOffline((s) => s.state);
   useEffect(() => { void readHeader().then((h) => setCreated(h?.createdAt ?? null)); }, []);
   return (
     <>
       <Card className="p-8 flex flex-col items-center text-center">
         <Logo size={72} glow />
-        <div className="mt-4 text-[22px] font-semibold">AetherOS 2.0</div>
+        <div className="mt-4 text-[22px] font-semibold">AetherOS {VERSION_SHORT}</div>
         <div className="text-muted text-[13px]">Halcyon · local-first web operating system</div>
       </Card>
       <Group>
-        <Row title="Version"><span className="text-[12.5px] text-muted">2.0.0</span></Row>
+        <Row title="Version"><span className="text-[12.5px] text-muted">{VERSION}</span></Row>
+        <Row title="Works offline" desc={offline === 'off' ? 'Not available in this browser or on this address.' : undefined}>
+          {offline === 'update' ? <Button size="sm" variant="primary" onClick={() => void applyUpdate()}>Restart to update</Button>
+            : offline === 'ready' ? <Button size="sm" onClick={() => void checkForUpdate()}>Check for updates</Button>
+              : <span className="text-[12.5px] text-muted">{offline === 'preparing' ? 'Getting ready…' : 'No'}</span>}
+        </Row>
         <Row title="Vault created"><span className="text-[12.5px] text-muted">{created ? new Date(created).toLocaleDateString() : '—'}</span></Row>
         <Row title="Cryptography"><span className="text-[12.5px] text-muted">WebCrypto · AES-256-GCM · PBKDF2-SHA256</span></Row>
         <Row title="Creator"><span className="text-[12.5px] text-muted">Ram Sharma</span></Row>
@@ -441,4 +486,4 @@ function AboutPage() {
   );
 }
 
-export { ImageIcon, Segmented };
+export { ImageIcon };

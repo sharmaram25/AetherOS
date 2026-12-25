@@ -39,7 +39,7 @@ export function getCommands(): Command[] {
     { id: 'dnd', title: s.dnd ? 'Turn off Do Not Disturb' : 'Turn on Do Not Disturb', icon: BellOff, keywords: 'focus silence notifications', run: () => s.set({ dnd: !s.dnd }) },
     { id: 'shield', title: s.privacyShield ? 'Disable privacy shield' : 'Enable privacy shield', subtitle: 'Blur windows when AetherOS loses focus', icon: Eye, keywords: 'privacy blur shoulder', run: () => s.set({ privacyShield: !s.privacyShield }) },
     { id: 'note', title: 'New note', icon: NotebookPen, keywords: 'create write', run: newNote },
-    { id: 'term', title: 'New terminal window', icon: SquareTerminal, shortcut: 'Alt T', keywords: 'shell console', run: () => { wm.open('terminal', undefined, { newWindow: true }); } },
+    { id: 'term', title: 'New terminal window', icon: SquareTerminal, shortcut: 'Alt T', keywords: 'shell console', run: () => { wm.open('terminal'); } },
     { id: 'files', title: 'Open home folder', icon: FolderOpen, shortcut: 'Alt E', run: () => { wm.open('files'); } },
     { id: 'focus', title: 'Start a 25-minute focus session', icon: Focus, keywords: 'pomodoro concentrate dnd', run: () => { timers.startFocus(25, 5); toast('Focus session started — notifications silenced', 'success'); } },
     { id: 'timer5', title: 'Start a 5-minute timer', icon: Timer, run: () => { timers.add(5 * 60_000, '5 min timer'); toast('Timer started'); } },

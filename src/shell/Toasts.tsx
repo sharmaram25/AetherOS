@@ -30,12 +30,12 @@ function Toast({ n }: { n: Note }) {
       <motion.div
         layout initial={{ opacity: 0, y: -12, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, scale: 0.95, transition: { duration: 0.15 } }}
         onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
-        className="self-center glass rounded-full border border-line-strong shadow-xl pl-4 pr-1.5 h-10 flex items-center gap-2 text-[13px] font-medium pointer-events-auto"
+        className="self-center glass rounded-[20px] border border-line-strong shadow-xl pl-4 pr-1.5 min-h-10 py-1.5 max-w-full flex items-center gap-2 text-[13px] font-medium pointer-events-auto"
       >
-        <tone.icon size={15} className={tone.cls} /> {n.title}
-        {n.body && <span className="text-muted font-normal">· {n.body}</span>}
+        <tone.icon size={15} className={cx('shrink-0', tone.cls)} />
+        <span className="min-w-0 break-words leading-snug">{n.title}{n.body && <span className="text-muted font-normal"> · {n.body}</span>}</span>
         {n.actions?.map((a) => (
-          <button key={a.label} onClick={() => { a.run(); dismissToast(n.id); }} className="ml-1 h-7 px-3 rounded-full bg-accent text-accent-fg text-[12px] font-semibold hover:brightness-110 active:scale-95 transition">{a.label}</button>
+          <button key={a.label} onClick={() => { a.run(); dismissToast(n.id); }} className="ml-1 shrink-0 h-7 px-3 rounded-full bg-accent text-accent-fg text-[12px] font-semibold hover:brightness-110 active:scale-95 transition">{a.label}</button>
         ))}
         {!n.actions?.length && <span className="w-2.5" />}
       </motion.div>
@@ -48,7 +48,7 @@ function Toast({ n }: { n: Note }) {
       initial={{ opacity: 0, x: 60, scale: 0.96 }} animate={{ opacity: 1, x: 0, scale: 1 }} exit={{ opacity: 0, x: 60, transition: { duration: 0.18 } }}
       transition={{ type: 'spring', stiffness: 420, damping: 34 }}
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
-      className="group relative w-[360px] glass rounded-2xl border border-line-strong shadow-2xl shadow-black/25 p-3.5 flex gap-3 pointer-events-auto"
+      className="group relative w-[360px] max-w-full glass rounded-2xl border border-line-strong shadow-2xl shadow-black/25 p-3.5 flex gap-3 pointer-events-auto"
     >
       {app ? <AppGlyph app={app} size={34} /> : <div className={cx('w-[34px] h-[34px] rounded-xl bg-hover flex items-center justify-center shrink-0', tone.cls)}><tone.icon size={18} /></div>}
       <div className="min-w-0 flex-1">
@@ -62,7 +62,7 @@ function Toast({ n }: { n: Note }) {
           </div>
         )}
       </div>
-      <button onClick={() => dismissToast(n.id)} className="absolute top-2 right-2 w-6 h-6 rounded-md opacity-0 group-hover:opacity-100 hover:bg-hover flex items-center justify-center text-muted transition-opacity"><X size={13} /></button>
+      <button aria-label="Dismiss" onClick={() => dismissToast(n.id)} className="absolute top-2 right-2 w-6 h-6 rounded-md opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 hover:bg-hover flex items-center justify-center text-muted transition-opacity"><X size={13} /></button>
     </motion.div>
   );
 }

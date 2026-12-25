@@ -30,10 +30,26 @@ export interface AppDef {
   external?: boolean;
 }
 
+/** Code that failed to load: no connection, or the server has a newer version by now. */
+export class LoadError extends Error { name = 'LoadError'; }
+
+/** A dropped connection is usually back a moment later, so try again before giving up. */
+async function fetchApp<T>(loader: () => Promise<T>): Promise<T> {
+  for (const wait of [400, 1500]) {
+    try { return await loader(); } catch (e) { console.warn('[apps] load failed, trying again', e); }
+    await new Promise((r) => setTimeout(r, wait));
+  }
+  try { return await loader(); } catch (e) { throw new LoadError((e as Error)?.message ?? 'Load failed'); }
+}
+const LOADERS = new Map<string, () => Promise<{ default: ComponentType<AppProps> }>>();
+
 const A = (
   id: string, name: string, icon: LucideIcon, gradient: [string, string], loader: () => Promise<{ default: ComponentType<AppProps> }>,
   o: Partial<AppDef> & { description: string; category: AppCategory },
-): AppDef => ({ id, name, icon, gradient, component: lazy(loader), width: 900, height: 620, ...o });
+): AppDef => {
+  LOADERS.set(id, () => fetchApp(loader));
+  return { id, name, icon, gradient, component: lazy(LOADERS.get(id)!), width: 900, height: 620, ...o };
+};
 
 export const APPS: AppDef[] = [
   A('files', 'Files', FolderOpen, ['#3b82f6', '#06b6d4'], () => import('../apps/Files'), {
@@ -121,7 +137,12 @@ export interface ExtManifest {
 
 export const useExtApps = create<{ apps: Record<string, Omit<ExtManifest, 'html'> & { path: string }> }>(() => ({ apps: {} }));
 
-const SandboxComponent = BY_ID.get('sandbox')!.component;
+/** React remembers a failed load for good; this forgets it, so opening the app can work again. */
+export function reloadApp(id: string) {
+  const key = id.startsWith('ext:') ? 'sandbox' : id;
+  const app = BY_ID.get(key), loader = LOADERS.get(key);
+  if (app && loader) app.component = lazy(loader);
+}
 
 export function getApp(id: string): AppDef | undefined {
   const s = BY_ID.get(id);
@@ -131,7 +152,7 @@ export function getApp(id: string): AppDef | undefined {
     if (!m) return undefined;
     return {
       id, name: m.name, description: m.description ?? 'Sandboxed app', icon: m.icon, gradient: [m.color, m.color],
-      component: SandboxComponent, width: m.width ?? 720, height: m.height ?? 520, category: 'Installed', single: true, external: true,
+      component: BY_ID.get('sandbox')!.component, width: m.width ?? 720, height: m.height ?? 520, category: 'Installed', single: true, external: true,
     };
   }
   return undefined;
