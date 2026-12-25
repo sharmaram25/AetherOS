@@ -1,6 +1,6 @@
 import {
   Lock, Moon, BellOff, NotebookPen, SquareTerminal, Trash2, Monitor, LayoutDashboard, Image, ShieldCheck, Timer,
-  HardDriveDownload, Keyboard, Settings, Focus, FolderOpen, Sun, Info, type LucideIcon, Eye, Ghost,
+  HardDriveDownload, Keyboard, Settings, Focus, FolderOpen, Sun, Info, type LucideIcon, Eye,
 } from 'lucide-react';
 import { session } from '../kernel/session';
 import { useSettings } from '../kernel/settings';

@@ -97,7 +97,7 @@ function World() {
               {night ? <Moon size={17} className="text-indigo-400 shrink-0" aria-label="Night" /> : <Sun size={18} className="text-amber-400 shrink-0" aria-label="Day" />}
               <div className="flex-1 min-w-0"><div className="font-medium text-[14px] truncate">{cityOf(z)}</div><div className="text-[12px] text-muted truncate">{day ? `${day > 0 ? 'Tomorrow' : 'Yesterday'} · ` : ''}{apartText(zoneOffset(z, at) - zoneOffset(home, at))}</div></div>
               <div className="text-[21px] font-semibold tabular-nums whitespace-nowrap">{at.toLocaleTimeString([], { timeZone: z, hour: 'numeric', minute: '2-digit', hour12: !use24h })}</div>
-              <div className="flex opacity-0 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity">
+              <div className="flex opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                 <div className="flex flex-col">
                   <button aria-label={`Move ${cityOf(z)} up`} disabled={!i} onClick={() => move(z, -1)} className="px-1 text-muted hover:text-fg disabled:opacity-25"><ChevronUp size={14} /></button>
                   <button aria-label={`Move ${cityOf(z)} down`} disabled={i === data.cities.length - 1} onClick={() => move(z, 1)} className="px-1 text-muted hover:text-fg disabled:opacity-25"><ChevronDown size={14} /></button>
@@ -168,10 +168,10 @@ function Alarms() {
               ? <Input type="time" autoFocus aria-label="Alarm time" defaultValue={a.time} onBlur={(e) => { setEditing(null); if (/^\d{2}:\d{2}$/.test(e.target.value) && e.target.value !== a.time) { patch(a.id, { time: e.target.value, enabled: true }); say({ ...a, time: e.target.value, enabled: true }); } }} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') { e.stopPropagation(); e.currentTarget.value = a.time; e.currentTarget.blur(); } }} className="!w-36 h-9 text-[20px] font-semibold" />
               : <button title="Change the time" onClick={() => setEditing(a.id)} className="text-[30px] font-semibold tabular-nums leading-tight rounded-lg -mx-1.5 px-1.5 hover:bg-active">{formatHm(a.time, use24h)}</button>}
             <input value={a.label} aria-label="Alarm label" onChange={(e) => patch(a.id, { label: e.target.value })} className="block w-full bg-transparent outline-none text-[12.5px] text-muted focus:text-fg truncate" />
-            <div className="flex gap-1 pointer-coarse:gap-0.5 mt-2 items-center flex-wrap">
+            <div className="flex gap-1 mt-2 items-center flex-wrap">
               {DAY_NAMES.map((d, i) => (
                 <button key={i} aria-label={d} aria-pressed={a.days.includes(i)} title={d} onClick={() => patch(a.id, { days: a.days.includes(i) ? a.days.filter((z) => z !== i) : [...a.days, i] })}
-                  className={cx('w-6 h-6 pointer-coarse:w-7 pointer-coarse:h-7 rounded-full text-[10.5px] font-semibold transition-colors', a.days.includes(i) ? 'bg-accent text-accent-fg' : 'bg-active text-muted hover:text-fg')}>{d[0]}</button>
+                  className={cx('w-6 h-6 rounded-full text-[10.5px] font-semibold transition-colors', a.days.includes(i) ? 'bg-accent text-accent-fg' : 'bg-active text-muted hover:text-fg')}>{d[0]}</button>
               ))}
               <span className="text-[11.5px] text-muted ml-1.5 whitespace-nowrap">{daysText(a.days)}</span>
             </div>

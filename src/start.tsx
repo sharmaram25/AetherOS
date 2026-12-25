@@ -1,11 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import './index.css';
 import App from './App';
 import { startNetworkMonitor } from './kernel/privacy';
 import { settings, useSettings } from './kernel/settings';
 import { setDisplayPreference, startDisplay } from './lib/display';
-import { startLongPress } from './lib/touch';
 import { setUnsavedCheck, startRouter } from './kernel/router';
 import { useVfs, vfs } from './kernel/vfs';
 import { startOffline } from './kernel/offline';
@@ -15,12 +13,14 @@ startNetworkMonitor();
 setDisplayPreference(settings().uiScale);
 useSettings.subscribe((s) => setDisplayPreference(s.uiScale));
 startDisplay();
-startLongPress();
 setUnsavedCheck(() => { void vfs.flush(); return !!useVfs.getState().saveError; });
 startRouter();
 
 // In development files change all the time, so they are never kept.
-if (import.meta.env.PROD) window.addEventListener('load', () => void startOffline(), { once: true });
+if (import.meta.env.PROD) {
+  if (document.readyState === 'complete') void startOffline();
+  else window.addEventListener('load', () => void startOffline(), { once: true });
+}
 
 // Dev-only handle for debugging and automated testing. Stripped from production builds.
 if (import.meta.env.DEV) {

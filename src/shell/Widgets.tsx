@@ -7,7 +7,7 @@ import { CALENDAR_DEFAULT, type CalendarData, ymd } from '../kernel/scheduler';
 import { useSession } from '../kernel/session';
 import { useNetwork } from '../kernel/privacy';
 import { useVfs } from '../kernel/vfs';
-import { wm, dockPrefs } from '../kernel/windows';
+import { wm } from '../kernel/windows';
 import { useDisplay } from '../lib/display';
 import { addDays, expand, sortDay } from '../lib/recur';
 import { useNow } from '../ui';
@@ -22,9 +22,8 @@ function greeting(h: number) {
 
 export function Widgets() {
   const now = useNow(1000);
-  const { userName, use24h } = useSettings();
+  const { userName, use24h, dockPosition, dockSize } = useSettings();
   const screen = useDisplay();
-  const dock = dockPrefs(useSettings(), screen);
   const [cal] = useAppData<CalendarData>('calendar', CALENDAR_DEFAULT);
   const [tasks] = useAppData<{ tasks: { id: string; title: string; status: string; due?: string }[] }>('tasks', { tasks: [] });
   const mode = useSession((s) => s.mode);
@@ -54,7 +53,7 @@ export function Widgets() {
   return (
     <motion.div
       initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.25, duration: 0.5 }}
-      style={{ right: dock.side === 'right' ? dock.size + 36 : 20 }}
+      style={{ right: dockPosition === 'right' ? dockSize + 36 : 20 }}
       className="absolute top-[46px] w-[300px] flex flex-col gap-3 text-white pointer-events-none select-none"
     >
       <div className="text-right [text-shadow:0_2px_16px_rgba(0,0,0,0.35)]">

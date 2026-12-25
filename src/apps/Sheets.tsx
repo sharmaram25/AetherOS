@@ -11,7 +11,7 @@ import { toast } from '../kernel/notify';
 import { downloadBlob } from '../kernel/launcher';
 import { useUnsaved } from '../kernel/unsaved';
 import { HOME, basename, dirname, extname, prettyPath, stem } from '../lib/path';
-import { at, display, rectOf, useDisplay } from '../lib/display';
+import { at, rectOf } from '../lib/display';
 import { track } from '../lib/gesture';
 import {
   CellError, MAX_COLS, MAX_ROWS, cellKey as key, colName, compute, continueSeries, formatTable, localCurrency, mapRefs, parseKey, parseTable, plain, shiftCells, shiftFormula, shiftRefs,
@@ -27,7 +27,7 @@ interface Area { r0: number; r1: number; c0: number; c1: number }
 
 const BLANK: Sheet = { cells: {}, styles: {}, widths: {} };
 const CSV: TableText = { delimiter: ',', newline: '\n', bom: false };
-const COL_W = 104, HEAD_W = 46, HEAD_H = 26;
+const COL_W = 104, ROW = 26, HEAD_W = 46, HEAD_H = 26;
 const FILLS = [['None', ''], ['Yellow', '#eab308'], ['Green', '#22c55e'], ['Blue', '#3b82f6'], ['Purple', '#a855f7'], ['Pink', '#ec4899'], ['Red', '#ef4444'], ['Gray', '#94a3b8']];
 const areaOf = (a: Pos, b: Pos): Area => ({ r0: Math.min(a.r, b.r), r1: Math.max(a.r, b.r), c0: Math.min(a.c, b.c), c1: Math.max(a.c, b.c) });
 const areaName = (a: Area) => (a.r0 === a.r1 && a.c0 === a.c1 ? key(a.r0, a.c0) : `${key(a.r0, a.c0)}:${key(a.r1, a.c1)}`);
@@ -65,8 +65,6 @@ export default function Sheets({ win }: AppProps) {
   const [root, width] = useWidth<HTMLDivElement>();
   const grid = useRef<HTMLDivElement>(null), layer = useRef<HTMLDivElement>(null), cellInput = useRef<HTMLInputElement>(null), bar = useRef<HTMLInputElement>(null);
   const isActive = useWindows((s) => s.activeId === win.id);
-  const touch = useDisplay((s) => s.touch);
-  const ROW = touch ? 34 : 26;
   const money = useMemo(() => localCurrency(), []);
   const calc = useMemo(() => compute(sheet.cells), [sheet.cells]);
   const used = useMemo(() => usedSize(sheet.cells), [sheet.cells]);
@@ -192,7 +190,7 @@ export default function Sheets({ win }: AppProps) {
     return p;
   };
   const focusCell = () => cellInput.current?.focus({ preventScroll: true });
-  useEffect(() => { if (isActive && !display().touch && !root.current?.contains(document.activeElement)) focusCell(); }, [isActive]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (isActive && !root.current?.contains(document.activeElement)) focusCell(); }, [isActive]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const g = grid.current!, read = () => setScroll({ x: g.scrollLeft, y: g.scrollTop, w: g.clientWidth, h: g.clientHeight });
     read();
@@ -217,7 +215,7 @@ export default function Sheets({ win }: AppProps) {
     setCell(key(s.r, s.c), open1 > 0 ? v + ')'.repeat(open1) : v[0] === '=' ? mapRefs(v, (p) => p) : v);
   }
   const begin = (v: string, fromBar = false, caret = true) => { caretMode.current = caret; setAnchor(sel); setInBar(fromBar); setEdit(v); if (!fromBar) focusCell(); };
-  const commit = (dr: number, dc: number) => { finish(); if (multi && !dr && !dc) return; go({ r: sel.r + dr, c: sel.c + dc }); if (!display().touch || dr || dc) focusCell(); };
+  const commit = (dr: number, dc: number) => { finish(); if (multi && !dr && !dc) return; go({ r: sel.r + dr, c: sel.c + dc }); focusCell(); };
   const cancel = () => { setEdit(null); setInBar(false); focusCell(); };
 
   /** While writing a formula, clicking a cell adds its address, and dragging makes it a range. */
@@ -540,7 +538,7 @@ export default function Sheets({ win }: AppProps) {
 
   const hints = (place: string) => suggest.length > 0 && (
     <div data-handle className={cx('absolute z-30 bg-elevated border border-line-strong rounded-xl shadow-xl p-1 min-w-[180px] cursor-default', place)}>
-      {suggest.map((f, i) => <button key={f} tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => takeHint(f)} className={cx('w-full text-left px-2.5 h-7 rounded-lg font-mono text-[12px] flex items-center justify-between', i === hint ? 'bg-accent text-accent-fg' : 'hover:bg-hover')}>{f}{i === hint && !touch && <span className="text-[10px] opacity-75 font-sans">Tab</span>}</button>)}
+      {suggest.map((f, i) => <button key={f} tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => takeHint(f)} className={cx('w-full text-left px-2.5 h-7 rounded-lg font-mono text-[12px] flex items-center justify-between', i === hint ? 'bg-accent text-accent-fg' : 'hover:bg-hover')}>{f}{i === hint && <span className="text-[10px] opacity-75 font-sans">Tab</span>}</button>)}
     </div>
   );
   const small = width > 0 && width < 700, tiny = width > 0 && width < 460;
@@ -612,7 +610,7 @@ export default function Sheets({ win }: AppProps) {
                 className={cx('absolute top-0 flex items-center justify-center text-[11px] font-medium border-r border-line', c >= area.c0 && c <= area.c1 ? 'text-accent bg-accent/12 font-semibold' : 'text-muted hover:bg-hover')}
                 style={{ left: HEAD_W + xs[c], width: xs[c + 1] - xs[c], height: HEAD_H - 1 }}>
                 {colName(c)}
-                <span data-handle onPointerDown={(e) => resize(e, c)} onDoubleClick={() => autoFit([c])} className="absolute -right-1.5 pointer-coarse:-right-3 inset-y-0 w-3 pointer-coarse:w-6 cursor-col-resize z-10 touch-none after:absolute after:inset-y-1 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full hover:after:bg-accent" />
+                <span data-handle onPointerDown={(e) => resize(e, c)} onDoubleClick={() => autoFit([c])} className="absolute -right-1.5 inset-y-0 w-3 cursor-col-resize z-10 touch-none after:absolute after:inset-y-1 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full hover:after:bg-accent" />
               </div>
             ))}
           </div>
@@ -624,7 +622,7 @@ export default function Sheets({ win }: AppProps) {
             ))}
           </div>
           <div
-            ref={layer} onPointerDown={onDown} onClick={onTap} onDoubleClick={(e) => { if (!display().touch && !(e.target as HTMLElement).closest('[data-handle],input')) begin(sheet.cells[k] ?? ''); }}
+            ref={layer} onPointerDown={onDown} onClick={onTap} onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest('[data-handle],input')) begin(sheet.cells[k] ?? ''); }}
             onContextMenu={(e) => { if ((e.nativeEvent as PointerEvent).pointerType === 'touch') { finish(); go(cellAt(e)); } openMenu(e, cellMenu()); }}
             className="absolute cursor-cell" style={{ left: HEAD_W, top: HEAD_H, width: xs[cols], height: rows * ROW, backgroundImage: 'linear-gradient(to top, var(--line) 1px, transparent 1px)', backgroundSize: `100% ${ROW}px` }}
           >
@@ -648,7 +646,7 @@ export default function Sheets({ win }: AppProps) {
             {fillTo && <div className="absolute pointer-events-none border-2 border-dashed border-accent" style={box(fillTo)} />}
             <div className="absolute z-[2]" style={box(areaOf(sel, sel))}>
               <input
-                ref={cellInput} data-cellinput aria-label={`${k}${sheet.cells[k] ? `, ${shown(k)}` : ', empty'}`} spellCheck={false} autoComplete="off" autoCapitalize="off" tabIndex={edit === null && touch ? -1 : 0}
+                ref={cellInput} data-cellinput aria-label={`${k}${sheet.cells[k] ? `, ${shown(k)}` : ', empty'}`} spellCheck={false} autoComplete="off" autoCapitalize="off"
                 value={edit !== null && !inBar ? edit : ''}
                 onChange={(e) => { pointed.current = null; if (editRef.current === null) { caretMode.current = false; setAnchor(sel); } setInBar(false); setEdit(e.target.value); }}
                 onKeyDown={cellKeyDown}
@@ -664,8 +662,8 @@ export default function Sheets({ win }: AppProps) {
               {edit !== null && inBar && <div className="absolute inset-0.5 bg-elevated pointer-events-none px-1 flex items-center font-mono text-[12px] overflow-hidden whitespace-pre">{edit}</div>}
             </div>
             {edit === null && area.r1 < rows - 1 && area.c1 < cols - 1 && (
-              <span data-handle title={touch ? undefined : 'Drag to fill'} onPointerDown={onHandle} className="absolute z-[3] w-4 h-4 pointer-coarse:w-9 pointer-coarse:h-9 -translate-x-1/2 -translate-y-1/2 flex items-center justify-center cursor-crosshair touch-none" style={{ left: xs[area.c1 + 1] - 1, top: (area.r1 + 1) * ROW - 1 }}>
-                <i className="w-2 h-2 pointer-coarse:w-3.5 pointer-coarse:h-3.5 pointer-coarse:rounded-full bg-accent ring-2 ring-elevated rounded-[2px]" />
+              <span data-handle title="Drag to fill" onPointerDown={onHandle} className="absolute z-[3] w-4 h-4 -translate-x-1/2 -translate-y-1/2 flex items-center justify-center cursor-crosshair touch-none" style={{ left: xs[area.c1 + 1] - 1, top: (area.r1 + 1) * ROW - 1 }}>
+                <i className="w-2 h-2 bg-accent ring-2 ring-elevated rounded-[2px]" />
               </span>
             )}
           </div>
@@ -674,7 +672,7 @@ export default function Sheets({ win }: AppProps) {
       <div className="h-6 shrink-0 border-t border-line flex items-center gap-4 px-3 text-[11px] text-muted justify-end whitespace-nowrap overflow-hidden tabular-nums">
         {err ? <span className="text-danger truncate mr-auto">{err}</span> : stats?.count ? (
           <><span>Sum {plainNice(stats.sum)}</span><span>Average {plainNice(stats.sum / stats.count)}</span>{!tiny && <><span>Count {stats.count}</span><span>Min {plainNice(stats.min)}</span><span>Max {plainNice(stats.max)}</span></>}</>
-        ) : stats?.filled ? <span>{stats.filled} filled cells</span> : <span className="truncate">{used.rows ? `${used.rows.toLocaleString()} rows · ${used.cols} columns` : touch ? 'Tap a cell, then tap again to type' : 'Type in a cell, or = to start a formula'}</span>}
+        ) : stats?.filled ? <span>{stats.filled} filled cells</span> : <span className="truncate">{used.rows ? `${used.rows.toLocaleString()} rows · ${used.cols} columns` : 'Type in a cell, or = to start a formula'}</span>}
       </div>
     </div>
   );

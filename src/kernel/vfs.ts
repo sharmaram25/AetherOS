@@ -20,7 +20,7 @@
  */
 import { create } from 'zustand';
 import { randomId, utf8, fromUtf8 } from './crypto';
-import type { Backend, StoredIndex } from './vault';
+import type { Backend } from './vault';
 import { basename, dirname, extname, isInside, join, normalize, stem, validName, TRASH, HOME, APPDATA } from '../lib/path';
 import { mimeOf, isTextMime } from '../lib/mime';
 import { mergeData } from '../lib/merge';

@@ -13,7 +13,7 @@ import { toast } from '../kernel/notify';
 import { useSettings } from '../kernel/settings';
 import { importHostFiles, pickHostFiles, exportToHost, stripImageMetadata } from '../kernel/launcher';
 import { inspectImage } from '../lib/imagemeta';
-import { HOME, TRASH, dirname, basename, isInside, prettyPath, stem, extname } from '../lib/path';
+import { HOME, dirname, basename, isInside, prettyPath, stem, extname } from '../lib/path';
 import { kindOf, formatBytes, mimeOf } from '../lib/mime';
 import { formatDate } from '../lib/format';
 import { track } from '../lib/gesture';
@@ -142,7 +142,7 @@ export default function Photos({ win }: AppProps) {
         <div className="flex-1 overflow-y-auto p-4 @max-2xl/app:p-2"
           onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
           onDrop={async (e) => { if (e.dataTransfer.files.length) { e.preventDefault(); e.stopPropagation(); await importHostFiles(e.dataTransfer.files, target); } }}>
-          {list.length === 0 ? <Empty icon={Images} title={album === 'starred' ? 'No favorites yet' : 'No photos yet'} body={album === 'starred' ? 'Tap the star on a photo to keep it here.' : 'Import photos or take one with Camera. Location and camera details are removed as they come in.'} action={album === 'starred' ? undefined : <Button variant="primary" icon={Upload} onClick={importPhotos}>Import photos</Button>} />
+          {list.length === 0 ? <Empty icon={Images} title={album === 'starred' ? 'No favorites yet' : 'No photos yet'} body={album === 'starred' ? 'Click the star on a photo to keep it here.' : 'Import photos or take one with Camera. Location and camera details are removed as they come in.'} action={album === 'starred' ? undefined : <Button variant="primary" icon={Upload} onClick={importPhotos}>Import photos</Button>} />
             : groups.map(([k, items]) => (
               <div key={k} className="mb-6">
                 <div className="text-[13px] font-semibold mb-2 px-0.5">{k}</div>
@@ -440,7 +440,7 @@ function Editor({ win, path, leaveRef, onClose, onSaved }: { win: AppProps['win'
   const write = async (copy: boolean): Promise<string | null> => {
     if (!img) return null;
     const c = document.createElement('canvas');
-    // Phones refuse very large canvases; 8000 px a side is safe everywhere.
+    // Some browsers refuse very large canvases; 8000 px a side is safe everywhere.
     paint(c, img, a, 8000);
     const ext = extname(path);
     const type = /^jpe?g$/.test(ext) ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';

@@ -39,9 +39,14 @@ export function dockLayout({ slots, size, zoom }: DockShape, at: number, strengt
   return { sizes, starts, length, shift };
 }
 
+const MIN = 24;
+
+/** How many icons fit into `room` pixels at the smallest size. */
+export const mostIcons = (room: number) => Math.floor((room + GAP) / (MIN + GAP));
+
 /** Largest icon size that still fits `slots` into `room` pixels. */
 export function fitDock(slots: DockShape['slots'], wanted: number, room: number) {
   const icons = slots.filter((s) => s === 'icon').length;
   const fixed = (slots.length - icons) * LINE + GAP * (slots.length - 1);
-  return Math.max(24, Math.min(wanted, Math.floor((room - fixed) / Math.max(1, icons))));
+  return Math.max(MIN, Math.min(wanted, Math.floor((room - fixed) / Math.max(1, icons))));
 }

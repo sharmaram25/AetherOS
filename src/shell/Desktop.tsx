@@ -14,9 +14,9 @@ import { QuickLook, quickLook } from './QuickLook';
 import { Widgets } from './Widgets';
 import { useShortcuts, useAutoLock, usePrivacyShield } from './hooks';
 import { useShell } from './store';
-import { useSettings, type DesktopSort, type DockPosition } from '../kernel/settings';
+import { settings, useSettings, type DesktopSort, type DockPosition } from '../kernel/settings';
 import { useVfs, vfs, type FsNode } from '../kernel/vfs';
-import { wm, dockPrefs, TOPBAR_H } from '../kernel/windows';
+import { wm, TOPBAR_H } from '../kernel/windows';
 import { openPath, importHostFiles, exportToHost, pickHostFiles } from '../kernel/launcher';
 import { HOME } from '../lib/path';
 import { kindOf } from '../lib/mime';
@@ -68,16 +68,16 @@ export function Desktop() {
 const SORTS: { id: Exclude<DesktopSort, 'free'>; label: string }[] = [{ id: 'name', label: 'Name' }, { id: 'kind', label: 'Kind' }, { id: 'modified', label: 'Date modified' }];
 
 /** Icons and widgets keep clear of a dock on their side of the screen. */
-const dockRoom = (side: DockPosition) => { const d = dockPrefs(); return d.present && d.side === side ? d.size + 24 : 0; };
+const dockRoom = (side: DockPosition) => { const s = settings(); return s.dockPosition === side ? s.dockSize + 24 : 0; };
 
 function useGrid() {
   const { dockPosition, dockSize } = useSettings();
-  const { w, h, form } = useDisplay();
+  const { w, h } = useDisplay();
   return useMemo(() => ({
     rows: Math.max(1, Math.floor((h - TOPBAR_H - 20 - Math.max(20, dockRoom('bottom'))) / CELL_H)),
     cols: Math.max(1, Math.floor((w - 28 - dockRoom('left') - dockRoom('right')) / CELL_W)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [dockPosition, dockSize, w, h, form]);
+  }), [dockPosition, dockSize, w, h]);
 }
 
 const originX = () => 14 + dockRoom('left');

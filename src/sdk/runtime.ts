@@ -73,7 +73,7 @@ export const SDK_RUNTIME = `
   // Work inside an app counts as being here, so AetherOS doesn't lock in the middle of it.
   let told = 0;
   const busy = (e) => { const now = Date.now(); if (e.isTrusted && now - told > 5000) { told = now; parent.postMessage({ __aether: true, method: 'activity' }, '*'); } };
-  for (const ev of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, busy, { passive: true, capture: true });
+  for (const ev of ['pointermove', 'pointerdown', 'keydown', 'wheel']) addEventListener(ev, busy, { passive: true, capture: true });
   addEventListener('pointerdown', () => parent.postMessage({ __aether: true, method: 'window.focus' }, '*'), true);
   window.addEventListener('error', (e) => parent.postMessage({ __aether: true, method: 'log', params: ['error', String(e.message)] }, '*'));
 })();

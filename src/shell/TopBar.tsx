@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Search, SlidersHorizontal, ShieldCheck, Camera, Mic, WifiOff, BatteryCharging, BatteryFull, BatteryMedium, BatteryLow,
-  Lock, Settings, LayoutGrid, Info, Focus, Ghost, Bell, BellOff, Power, Keyboard, MonitorSmartphone,
+  Lock, Settings, LayoutGrid, Info, Focus, Ghost, Bell, BellOff, Power, Keyboard, Laptop,
 } from 'lucide-react';
 import { useWindows, wm, WORKSPACES, TOPBAR_H } from '../kernel/windows';
 import { getApp } from '../kernel/registry';
@@ -13,7 +13,6 @@ import { useTimers, timers } from '../kernel/scheduler';
 import { useNotify } from '../kernel/notify';
 import { useCryptoLog } from '../kernel/cryptolog';
 import { useVfs } from '../kernel/vfs';
-import { useDisplay } from '../lib/display';
 import { shell, useShell } from './store';
 import { useNow, cx, openMenuAt, type MenuItem } from '../ui';
 import { Logo } from './Logo';
@@ -61,7 +60,6 @@ export function TopBar() {
   const panel = useShell((s) => s.panel);
   const battery = useBattery();
   const online = useOnline();
-  const phone = useDisplay((s) => s.form === 'phone');
 
   const active = activeId ? wins[activeId] : null;
   const app = active ? getApp(active.appId) : null;
@@ -108,8 +106,8 @@ export function TopBar() {
         {Array.from({ length: WORKSPACES }, (_, i) => {
           const count = Object.values(wins).filter((w) => w.ws === i).length;
           return (
-            <button key={i} onClick={() => (phone ? wm.toggleOverview() : wm.switchWs(i))} title={`Workspace ${i + 1} (Alt ${i + 1})`}
-              className={cx(phone && i !== ws && 'hidden', 'h-[18px] rounded-full transition-all duration-300 text-[10px] font-semibold flex items-center justify-center',
+            <button key={i} onClick={() => wm.switchWs(i)} title={`Workspace ${i + 1} (Alt ${i + 1})`}
+              className={cx(i !== ws && '@max-md/screen:hidden', 'h-[18px] rounded-full transition-all duration-300 text-[10px] font-semibold flex items-center justify-center',
                 i === ws ? 'w-7 bg-accent text-accent-fg' : count ? 'w-[18px] bg-active text-muted hover:bg-line-strong' : 'w-[18px] bg-hover text-faint hover:bg-active')}>
               {i + 1}
             </button>
@@ -141,7 +139,7 @@ export function TopBar() {
         {mode === 'guest' && <span className="h-[20px] px-2 rounded-full bg-warn/20 text-warn text-[11px] font-semibold flex items-center gap-1 mr-1"><Ghost size={11} /> <span className="@max-2xl/screen:hidden">Guest</span></span>}
         {!online && <BarBtn title="Offline — AetherOS keeps working" className="px-1.5"><WifiOff size={14} /></BarBtn>}
         {battery && (
-          <BarBtn title={`${Math.round(battery.level * 100)}%${battery.charging ? ' · charging' : ''}`} className={cx('px-1.5 gap-1', phone && 'hidden')}>
+          <BarBtn title={`${Math.round(battery.level * 100)}%${battery.charging ? ' · charging' : ''}`} className="px-1.5 gap-1 @max-xl/screen:hidden">
             <BatIcon size={16} /><span className="text-[11px] text-muted tabular-nums @max-3xl/screen:hidden">{Math.round(battery.level * 100)}%</span>
           </BarBtn>
         )}
@@ -187,7 +185,7 @@ function ShieldIndicator({ mode, external }: { mode: string | null; external: nu
     <BarBtn onClick={() => wm.open('shield', { tab: saveError ? 'encryption' : 'monitor' })} title={title} className="px-1.5 relative">
       <span className={cx('relative flex transition-transform duration-200', flash && 'scale-125')}>
         {mode === 'device' && !saveError
-          ? <MonitorSmartphone size={14} className="text-success" />
+          ? <Laptop size={14} className="text-success" />
           : <ShieldCheck size={14} className={saveError ? 'text-danger' : mode === 'guest' ? 'text-warn' : 'text-success'} />}
         {flash && <span className={cx('absolute -inset-1 rounded-full animate-ping', flash === 'seal' ? 'bg-emerald-400/40' : 'bg-sky-400/40')} />}
       </span>

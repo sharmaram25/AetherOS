@@ -161,7 +161,7 @@ export default function Calculator({ win }: AppProps) {
           <div className="group relative rounded-2xl bg-hover border border-line px-4 py-3 text-right min-h-[96px] flex flex-col justify-end selectable">
             <div className="text-[14px] text-muted font-mono break-all min-h-[20px] max-h-[63px] overflow-y-auto">{done ? `${pretty(done.e)} =` : pretty(expr)}</div>
             <div aria-live="polite" className={cx('font-semibold tabular-nums tracking-tight break-all leading-tight', error ? 'text-[20px] text-danger' : big, !done && !error && 'opacity-80')}>{error || shown || (expr && !live ? '…' : '0')}</div>
-            {shown && !error && <IconButton icon={Copy} size={13} label="Copy result" onClick={copy} className="!absolute left-2 bottom-2 w-7 h-7 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100" />}
+            {shown && !error && <IconButton icon={Copy} size={13} label="Copy result" onClick={copy} className="!absolute left-2 bottom-2 w-7 h-7 opacity-0 group-hover:opacity-100 focus-visible:opacity-100" />}
           </div>
           {mode === 'scientific' && <div className="grid grid-cols-5 gap-1.5 h-[150px]">{sci.map((k) => <Key key={k} k={k} label={k === 'pi' ? 'π' : k === angle ? (angle === 'deg' ? 'Deg' : 'Rad') : undefined} title={k === angle ? 'Angles in degrees or radians' : undefined} size="text-[14px]" plain={k === 'e'} onPress={() => (k === angle ? setSaved((s) => ({ ...s, angle: angle === 'deg' ? 'rad' : 'deg' })) : press(k))} />)}</div>}
           <div className="flex-1 grid grid-cols-4 gap-1.5 min-h-[200px]">{std.map((k) => <Key key={k} k={k} size={mode === 'standard' ? 'text-[20px]' : 'text-[15px]'} onPress={() => press(k)} />)}</div>
@@ -175,7 +175,7 @@ function Key({ k, label, title, size, disabled, plain, className, onPress }: { k
   const op = !plain && ['/', '*', '-', '+'].includes(k), eq = k === '=', fn = !plain && ['C', '±', '%', '⌫'].includes(k);
   return (
     <button onClick={onPress} disabled={disabled} title={title} aria-label={plain ? undefined : label ?? NAMES[k]}
-      className={cx('rounded-xl font-medium transition-[transform,background-color,filter] duration-100 active:scale-95 flex items-center justify-center select-none disabled:opacity-25 min-h-0 touch-manipulation', size,
+      className={cx('rounded-xl font-medium transition-[transform,background-color,filter] duration-100 active:scale-95 flex items-center justify-center select-none disabled:opacity-25 min-h-0', size,
         eq ? 'bg-accent text-accent-fg hover:brightness-110 shadow-lg shadow-accent/25' : op ? 'bg-accent/15 text-accent hover:bg-accent/25' : fn ? 'bg-active hover:bg-line-strong' : 'bg-hover hover:bg-active', className)}>
       {k === '⌫' ? <Delete size={18} /> : label ?? { '/': '÷', '*': '×', '-': '−' }[k] ?? k}
     </button>

@@ -388,7 +388,6 @@ def('neofetch', 'System info', () => {
     '',
     `${C.red}███${C.green}███${C.yellow}███${C.blue}███${C.magenta}███${C.cyan}███${C.reset}`,
   ];
-  if (display().form === 'phone') return info.join('\n'); // no room for the picture beside it
   return Array.from({ length: Math.max(logo.length, info.length) }, (_, i) => `${logo[i] ?? ' '.repeat(17)}${C.reset}  ${info[i] ?? ''}`).join('\n');
 });
 for (const n of ['curl', 'wget', 'ssh', 'ping', 'nc', 'telnet', 'ftp']) def(n, 'Disabled — no network for apps', BLOCKED(n));

@@ -14,7 +14,6 @@ import { openPath } from '../kernel/launcher';
 import { copyText } from '../kernel/privacy';
 import { formatNumber } from '../lib/calc';
 import { digest } from '../lib/digest';
-import { display } from '../lib/display';
 import { formatDuration, formatHm } from '../lib/format';
 import { parseIntent, type Intent } from '../lib/intent';
 import { isTextMime } from '../lib/mime';
@@ -161,7 +160,7 @@ export default function Cortex({ win }: AppProps) {
   const last = data.messages.at(-1);
   useLayoutEffect(() => { if (!away || last?.role === 'user') toEnd(); }, [last?.id, text, working, phase]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => { const el = field.current; if (el) { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 140)}px`; } }, [input]);
-  const focus = () => { if (!display().touch) requestAnimationFrame(() => field.current?.focus()); };
+  const focus = () => requestAnimationFrame(() => field.current?.focus());
 
   const send = async (raw: string) => {
     const t = raw.trim(), att = file;
@@ -336,7 +335,7 @@ export default function Cortex({ win }: AppProps) {
         <div className="flex items-end gap-2 rounded-2xl border border-line-strong bg-hover focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/15 p-1.5 transition-all">
           <IconButton icon={Paperclip} label="Attach a text file" onClick={() => void attach()} />
           <textarea
-            ref={field} value={input} rows={1} autoFocus={!display().touch} aria-label="Message Cortex"
+            ref={field} value={input} rows={1} autoFocus aria-label="Message Cortex"
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return; // choosing a character, not sending
@@ -372,7 +371,7 @@ function Bubble({ m, onNote, onAgain }: { m: Msg; onNote: (m: Msg) => void; onAg
           {m.stopped && <div className="text-[11px] text-faint mt-1.5">Stopped early</div>}
         </div>
         {!mine && !m.local && (
-          <div className="flex gap-0.5 mt-1 opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100 [[data-touch=true]_&]:opacity-100 transition-opacity">
+          <div className="flex gap-0.5 mt-1 opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100 transition-opacity">
             <IconButton icon={Copy} size={13} label="Copy" className="w-7 h-7" onClick={() => void copyText(m.content)} />
             <IconButton icon={NotebookPen} size={13} label="Save as a note" className="w-7 h-7" onClick={() => onNote(m)} />
             {onAgain && <IconButton icon={RefreshCw} size={13} label="Answer again" className="w-7 h-7" onClick={() => onAgain(m)} />}

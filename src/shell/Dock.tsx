@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useMotionValue, useSpring, useTransform, type MotionValue } from 'framer-motion';
 import { Trash2, LayoutGrid, Pin, PinOff, X, AppWindow, Plus, Settings, ZoomIn } from 'lucide-react';
-import { useWindows, wm, dockPrefs, TOPBAR_H, type Win } from '../kernel/windows';
+import { useWindows, wm, TOPBAR_H, type Win } from '../kernel/windows';
 import { getApp, type AppDef } from '../kernel/registry';
 import { useSettings, type DockPosition } from '../kernel/settings';
 import { useVfs, vfs } from '../kernel/vfs';
@@ -15,7 +15,7 @@ import { emptyTrash } from './commands';
 import { TRASH } from '../lib/path';
 import { track } from '../lib/gesture';
 import { at, display, rectOf, useDisplay } from '../lib/display';
-import { dockLayout, fitDock, GAP, LINE, type DockLayout, type DockShape } from '../lib/dock';
+import { dockLayout, fitDock, GAP, LINE, mostIcons, type DockLayout, type DockShape } from '../lib/dock';
 import { detent } from '../lib/sound';
 import { getDragPaths, hasDragPaths, trashWithUndo } from './fileops';
 import { WindowThumb } from './WindowThumb';
@@ -60,12 +60,12 @@ function useCountdown() {
 }
 
 export function Dock() {
-  const prefs = useSettings();
-  const { pinned, dockMagnify, dockZoom, reducedMotion, set } = prefs;
+  const { pinned, dockPosition: side, dockAutohide, dockSize, dockMagnify, dockZoom, reducedMotion, set } = useSettings();
   const view = useDisplay();
-  // What suits this screen, which on touch devices isn't always what was chosen for a desktop.
-  const { side, hide: dockAutohide, size: wanted, present } = dockPrefs(prefs, view);
   const vertical = side !== 'bottom';
+  const axisStart = vertical ? TOPBAR_H : 0;
+  const axisLen = vertical ? view.h - TOPBAR_H : view.w;
+  const room = axisLen - 2 * (PAD + 12);
   const { wins, activeId, ws, overview } = useWindows();
   const panel = useShell((s) => s.panel);
   const trashCount = useVfs((s) => vfs.list(TRASH, s.nodes).length);
@@ -88,11 +88,11 @@ export function Dock() {
     const order = (drag?.order ?? pinned).filter((id) => getApp(id));
     const running = [...new Set(Object.values(wins).sort((a, b) => a.created - b.created).map((w) => w.appId).concat(counting ? 'clock' : []))].filter((id) => !order.includes(id) && getApp(id));
     const app = (id: string): Slot => ({ id, kind: 'app', app: getApp(id)! });
-    if (view.form === 'phone') {
-      // A handful of finger-sized icons: what's open first, then favourites. The rest is in Launchpad.
-      const fit = Math.max(2, Math.floor((view.w - 40) / (wanted + GAP)) - 1);
+    const most = mostIcons(room);
+    if (order.length + running.length > most - 4) { // Launchpad, the trash and the lines need room too
+      // More than a small browser window can hold: what's open first, then favourites. The rest is in Launchpad.
       const open = order.filter((id) => Object.values(wins).some((w) => w.appId === id));
-      const keep = new Set([...open, ...running, ...order].slice(0, fit));
+      const keep = new Set([...open, ...running, ...order].slice(0, Math.max(2, most - 1)));
       return [{ id: 'launchpad', kind: 'launchpad' }, ...[...order, ...running].filter((id) => keep.has(id)).map(app)];
     }
     return [
@@ -101,13 +101,11 @@ export function Dock() {
       ...(running.length ? [{ id: 'l2', kind: 'line' } as Slot, ...running.map(app)] : []),
       { id: 'l3', kind: 'line' }, { id: 'trash', kind: 'trash' },
     ];
-  }, [pinned, wins, drag?.order, counting, view.form, view.w, wanted]);
+  }, [pinned, wins, drag?.order, counting, room]);
 
   /* ---------- Geometry ---------- */
-  const axisStart = vertical ? TOPBAR_H : 0;
-  const axisLen = vertical ? view.h - TOPBAR_H : view.w;
   const kinds = useMemo<DockShape['slots']>(() => slots.map((s) => (s.kind === 'line' ? 'line' : 'icon')), [slots]);
-  const size = fitDock(kinds, wanted, axisLen - 2 * (PAD + 12));
+  const size = fitDock(kinds, dockSize, room);
   const shape = useMemo<DockShape>(() => ({ slots: kinds, size, zoom: dockZoom }), [kinds, size, dockZoom]);
   const restLen = kinds.reduce((n, k) => n + (k === 'icon' ? size : LINE), 0) + GAP * (kinds.length - 1);
   const thickness = size + PAD * 2;
@@ -118,7 +116,7 @@ export function Dock() {
   const strength = useSpring(wantedStrength, { stiffness: 420, damping: 38, mass: 0.6 });
   const geo = useTransform([pointer, strength], ([p, s]: number[]) => dockLayout(shape, p, reducedMotion ? 0 : Math.max(0, Math.min(1, s))));
   const shift = useTransform(geo, (g) => g.shift);
-  const canMagnify = dockMagnify && !view.touch && !drag && !reducedMotion && size >= 30;
+  const canMagnify = dockMagnify && !drag && !reducedMotion && size >= 30;
 
   const along = (e: { clientX: number; clientY: number }) => (vertical ? at(e).y : at(e).x) - axisStart - (axisLen - restLen) / 2;
   const onMove = (e: React.PointerEvent) => {
@@ -142,7 +140,7 @@ export function Dock() {
     const relevant = dockAutohide === 'overlap' ? here : here.filter((w) => w.snap);
     return relevant.some((w) => w.x < dockRect.x + dockRect.w && w.x + w.w > dockRect.x && w.y < dockRect.y + dockRect.h && w.y + w.h > dockRect.y);
   }, [wins, ws, dockAutohide, dockRect]);
-  const hidden = !present || !near && !drag && !pop?.preview && !overview && panel !== 'launchpad' && dockAutohide !== 'never' && (dockAutohide === 'always' || covered);
+  const hidden = !near && !drag && !pop?.preview && !overview && panel !== 'launchpad' && dockAutohide !== 'never' && (dockAutohide === 'always' || covered);
 
   // Proximity-based reveal: works even when a mouseleave is missed (iframes, drags, re-renders).
   useEffect(() => {
@@ -257,8 +255,8 @@ export function Dock() {
   const dockMenu = (e: React.MouseEvent) => {
     dismiss();
     openMenu(e, [
-      { label: 'Position on screen', submenu: (['left', 'bottom', 'right'] as DockPosition[]).map((p) => ({ label: p.replace(/^./, (c) => c.toUpperCase()), checked: prefs.dockPosition === p, onClick: () => set({ dockPosition: p }) })) },
-      { label: 'Hide', submenu: ([['never', 'Never'], ['maximized', 'Behind maximized windows'], ['overlap', 'When a window overlaps it'], ['always', 'Always']] as const).map(([v, label]) => ({ label, checked: prefs.dockAutohide === v, onClick: () => set({ dockAutohide: v }) })) },
+      { label: 'Position on screen', submenu: (['left', 'bottom', 'right'] as DockPosition[]).map((p) => ({ label: p.replace(/^./, (c) => c.toUpperCase()), checked: side === p, onClick: () => set({ dockPosition: p }) })) },
+      { label: 'Hide', submenu: ([['never', 'Never'], ['maximized', 'Behind maximized windows'], ['overlap', 'When a window overlaps it'], ['always', 'Always']] as const).map(([v, label]) => ({ label, checked: dockAutohide === v, onClick: () => set({ dockAutohide: v }) })) },
       { label: 'Magnification', icon: ZoomIn, checked: dockMagnify || undefined, onClick: () => set({ dockMagnify: !dockMagnify }) },
       { separator: true },
       { label: 'Dock settings…', icon: Settings, onClick: () => { wm.open('settings', { page: 'desktop' }); } },
@@ -277,7 +275,7 @@ export function Dock() {
         const p = at(ev), d = side === 'bottom' ? sy - p.y : side === 'left' ? p.x - sx : sx - p.x;
         set({ dockSize: Math.round(Math.max(36, Math.min(72, from + d))) });
       },
-      end: ({ cancelled }) => { if (cancelled) set({ dockSize: wanted }); },
+      end: ({ cancelled }) => { if (cancelled) set({ dockSize }); },
     });
   };
 

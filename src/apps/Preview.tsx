@@ -6,7 +6,6 @@ import { wm } from '../kernel/windows';
 import { exportToHost, openPath } from '../kernel/launcher';
 import { basename } from '../lib/path';
 import { kindOf, formatBytes } from '../lib/mime';
-import { useDisplay } from '../lib/display';
 import { useWidth } from '../ui/split';
 import { Button, Empty, Spinner } from '../ui';
 
@@ -17,7 +16,6 @@ export default function Preview({ win }: AppProps) {
   const path = win.data?.path as string | undefined;
   const node = useVfs((s) => (path ? s.nodes[path] : undefined));
   const pdf = !!path && kindOf(path) === 'pdf';
-  const touch = useDisplay((d) => d.touch);
   const [ref, width] = useWidth<HTMLDivElement>();
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [url, setUrl] = useState<string | null>(null);
@@ -53,8 +51,8 @@ export default function Preview({ win }: AppProps) {
   if (!path || !node) return <Empty icon={FileQuestion} title={path ? 'This file isn’t there any more' : 'Nothing to preview'} body={path ? 'It may have been moved, renamed or deleted.' : undefined} />;
   const actions = <Button icon={Download} variant="primary" onClick={() => void exportToHost(path)}>Export</Button>;
   if (error) return <Empty icon={AlertTriangle} title="This file couldn’t be opened" body={error} action={<Button icon={RotateCw} onClick={() => setAttempt((n) => n + 1)}>Try again</Button>} />;
-  // Mobile browsers have no PDF viewer inside pages; a blank frame would look broken.
-  const canShowPdf = (navigator as { pdfViewerEnabled?: boolean }).pdfViewerEnabled ?? !touch;
+  // The browser's PDF viewer can be switched off; a blank frame would look broken.
+  const canShowPdf = (navigator as { pdfViewerEnabled?: boolean }).pdfViewerEnabled ?? true;
   if (pdf && !canShowPdf) return <Empty icon={FileQuestion} title={node.name} body="This browser can’t show PDFs inside a page. Export it to read it in another app." action={actions} />;
   if (pdf) return url ? <iframe title={node.name} src={url} className="w-full h-full border-0 bg-white" /> : <div className="h-full grid place-items-center"><Spinner size={22} /></div>;
 

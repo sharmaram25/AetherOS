@@ -105,7 +105,7 @@ export function NotificationCenter() {
         <button onClick={() => (focus.phase === 'idle' ? timers.startFocus() : timers.stopFocus())} className="glass rounded-2xl border border-line-strong p-3.5 text-left hover:bg-hover transition-colors">
           <Focus size={17} className={focus.phase !== 'idle' ? 'text-accent' : 'text-muted'} />
           <div className="mt-2 text-[13px] font-semibold">{focus.phase === 'idle' ? 'Start focus' : focus.phase === 'focus' ? 'Focusing…' : 'On break'}</div>
-          <div className="text-[11px] text-muted">{focus.phase === 'idle' ? '25 min · silences alerts' : 'Tap to end session'}</div>
+          <div className="text-[11px] text-muted">{focus.phase === 'idle' ? '25 min · silences alerts' : 'Click to end session'}</div>
         </button>
         <button onClick={() => { wm.open('tasks'); shell.close(); }} className="glass rounded-2xl border border-line-strong p-3.5 text-left hover:bg-hover transition-colors">
           <CheckCircle2 size={17} className={dueToday.length ? 'text-warn' : 'text-success'} />

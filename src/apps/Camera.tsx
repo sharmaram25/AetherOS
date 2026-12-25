@@ -7,7 +7,6 @@ import { vfs } from '../kernel/vfs';
 import { wm, useWindows } from '../kernel/windows';
 import { notify, toast } from '../kernel/notify';
 import { HOME } from '../lib/path';
-import { useDisplay } from '../lib/display';
 import { sound } from '../lib/sound';
 import { Button, Segmented, IconButton, cx, useObjectUrl } from '../ui';
 
@@ -36,9 +35,6 @@ export default function Camera({ win }: AppProps) {
   const [last, setLast] = useState<string | null>(null);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [device, setDevice] = useState<string | null>(null);
-  const touch = useDisplay((s) => s.touch);
-  /** Phones have a front and a back; which lens is behind that is up to the phone. */
-  const [facing, setFacing] = useState<'user' | 'environment'>('user');
   /** Goes up with every start and stop, so a camera that answers late is switched off again. */
   const turn = useRef(0);
   const counting = useRef(false);
@@ -48,8 +44,8 @@ export default function Camera({ win }: AppProps) {
   const lastUrl = useObjectUrl(last && /\.(png|jpe?g)$/.test(last) ? () => vfs.objectUrl(last) : null, [last]);
   const active = useWindows((s) => s.activeId === win.id);
 
-  const start = async (o: { device?: string | null; facing?: 'user' | 'environment'; mode?: 'photo' | 'video' } = {}) => {
-    const mine = ++turn.current, want = { device, facing, mode, ...o };
+  const start = async (o: { device?: string | null; mode?: 'photo' | 'video' } = {}) => {
+    const mine = ++turn.current, want = { device, mode, ...o };
     const late = () => mine !== turn.current;
     setState('asking');
     if (!(await requestPermission('camera', 'camera', 'Camera needs your webcam to take photos and videos. Captures are saved encrypted to your Pictures and Videos.'))) { if (!late()) setState('denied'); return; }
@@ -58,7 +54,7 @@ export default function Camera({ win }: AppProps) {
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('unsupported');
       stopRef.current?.(); stopRef.current = null;
-      const video: MediaTrackConstraints = { width: { ideal: 1920 }, height: { ideal: 1080 }, ...(want.device ? { deviceId: { ideal: want.device } } : { facingMode: want.facing }) };
+      const video: MediaTrackConstraints = { width: { ideal: 1920 }, height: { ideal: 1080 }, ...(want.device && { deviceId: { ideal: want.device } }) };
       // A missing or busy microphone shouldn't stop the picture.
       const stream = await navigator.mediaDevices.getUserMedia({ video, audio: mic }).catch((e) => { if (!mic) throw e; return navigator.mediaDevices.getUserMedia({ video }); });
       if (late()) { stream.getTracks().forEach((t) => t.stop()); return; }
@@ -83,7 +79,6 @@ export default function Camera({ win }: AppProps) {
   };
   const stopLatest = useRef(stop); stopLatest.current = stop;
   const switchCamera = () => {
-    if (touch) { const f = facing === 'user' ? 'environment' : 'user'; setFacing(f); void start({ device: null, facing: f }); return; }
     const i = devices.findIndex((d) => d.deviceId === device); void start({ device: devices[(i + 1) % devices.length]?.deviceId ?? null });
   };
 

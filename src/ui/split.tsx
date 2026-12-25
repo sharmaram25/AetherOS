@@ -19,7 +19,7 @@ export function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, n
 }
 
 /**
- * Sidebar + content. With room, they sit side by side; in a narrow window or on a phone the
+ * Sidebar + content. With room, they sit side by side; in a narrow window the
  * sidebar becomes a drawer behind a button. Content keeps its place in the tree either way, so
  * resizing never resets what's being edited.
  */

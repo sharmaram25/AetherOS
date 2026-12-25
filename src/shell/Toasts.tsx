@@ -62,7 +62,7 @@ function Toast({ n }: { n: Note }) {
           </div>
         )}
       </div>
-      <button aria-label="Dismiss" onClick={() => dismissToast(n.id)} className="absolute top-2 right-2 w-6 h-6 rounded-md opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 hover:bg-hover flex items-center justify-center text-muted transition-opacity"><X size={13} /></button>
+      <button aria-label="Dismiss" onClick={() => dismissToast(n.id)} className="absolute top-2 right-2 w-6 h-6 rounded-md opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-hover flex items-center justify-center text-muted transition-opacity"><X size={13} /></button>
     </motion.div>
   );
 }

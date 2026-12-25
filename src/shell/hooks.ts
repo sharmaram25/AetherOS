@@ -99,7 +99,7 @@ export function useAutoLock() {
     // Input inside sandboxed apps isn't visible to us, but they report that it happened.
     const frame = (e: MessageEvent) => { if (e.data?.__aether === true && e.data.method === 'activity') bump(); };
     window.addEventListener('message', frame);
-    const events = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'];
+    const events = ['pointermove', 'pointerdown', 'keydown', 'wheel'];
     events.forEach((ev) => window.addEventListener(ev, bump, { passive: true }));
     const id = minutes > 0 ? setInterval(() => { if (Date.now() - last > minutes * 60_000) void session.lock(`Locked automatically after ${minutes} minute${minutes > 1 ? 's' : ''} of inactivity.`); }, 5000) : null;
     const vis = () => { if (lockOnHide && document.visibilityState === 'hidden') void session.lock(); };

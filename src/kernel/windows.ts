@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { randomId } from './crypto';
 import { getApp } from './registry';
-import { settings, type DockAutohide, type DockPosition } from './settings';
+import { settings } from './settings';
 import { display } from '../lib/display';
 
 export const TOPBAR_H = 30;
@@ -70,27 +70,13 @@ let laidOut: Rect | null = null;
 
 /** Space windows may fill. A dock that never hides gets its own strip instead of covering them. */
 export function workArea(): Rect {
-  const { side, hide, size, present } = dockPrefs();
+  const { dockPosition: side, dockAutohide, dockSize } = settings();
   const { w, h } = display();
-  const inset = present && hide === 'never' ? size + 30 : 0;
+  const inset = dockAutohide === 'never' ? dockSize + 30 : 0;
   const a = { x: 0, y: TOPBAR_H, w, h: h - TOPBAR_H };
   if (side === 'bottom') a.h -= inset; else a.w -= inset;
   if (side === 'left') a.x += inset;
   return a;
-}
-
-/**
- * How the dock behaves on *this* screen. Without a mouse there is no edge to hover, so on touch
- * screens it stays put; on phones it becomes a bar along the bottom, out of the keyboard's way.
- */
-export function dockPrefs(s = settings(), d = display()): { side: DockPosition; hide: DockAutohide; size: number; present: boolean } {
-  const small = d.form === 'phone' || (d.touch && d.h < 560);
-  return {
-    side: small ? 'bottom' : s.dockPosition,
-    hide: d.touch || small ? 'never' : s.dockAutohide,
-    size: small ? 46 : d.touch ? Math.max(46, s.dockSize) : s.dockSize,
-    present: !(d.touch && d.h < 420),
-  };
 }
 
 export function zoneRect(zone: SnapZone): Rect {
@@ -178,7 +164,7 @@ export const wm = {
     const x = inside(area.x + (area.w - w) / 2 - 80 + offset, area.x, area.w - w);
     const y = inside(area.y + (area.h - h) / 2 - 50 + offset, area.y, area.h - h);
     const id = `${appId}-${randomId(6)}`;
-    // On a phone-sized screen a floating window is only in the way.
+    // In a very small browser window, a floating one is only in the way.
     const small = area.w < 640 || area.h < 440;
     const win: Win = {
       id, appId, title: app.name, x, y, w, h,

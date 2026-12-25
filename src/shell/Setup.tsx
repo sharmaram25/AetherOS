@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, ArrowRight, Check, CloudOff, Cpu, Eye, EyeOff, Ghost, KeyRound, Lock, Moon, MonitorSmartphone, ShieldCheck, Sun, SunMoon } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, CloudOff, Cpu, Eye, EyeOff, Ghost, KeyRound, Lock, Moon, Laptop, ShieldCheck, Sun, SunMoon } from 'lucide-react';
 import { Logo } from './Logo';
 import { Button, Input, cx } from '../ui';
 import { useSettings, ACCENTS, type ThemePref } from '../kernel/settings';
@@ -90,7 +90,7 @@ export function Setup() {
       <StepHeader n={2} title="Protect your space" sub="Everything you store is encrypted. Choose how the key is unlocked." />
       <div className="grid grid-cols-2 gap-3 mt-6">
         <Choice active={mode === 'passphrase'} onClick={() => setMode('passphrase')} icon={KeyRound} title="Passphrase" badge="Recommended" desc="Only you can unlock. Protects against anyone with access to this device." />
-        <Choice active={mode === 'device'} onClick={() => setMode('device')} icon={MonitorSmartphone} title="This device" desc="Encrypted with a hidden device key. Opens without a password." />
+        <Choice active={mode === 'device'} onClick={() => setMode('device')} icon={Laptop} title="This device" desc="Encrypted with a hidden device key. Opens without a password." />
       </div>
       {mode === 'passphrase' ? (
         <div className="mt-5 space-y-2.5">

@@ -29,7 +29,7 @@ It's designed to be the thing you'd actually trust with your life admin, and a p
 | 🔐 **Encrypted vault** | AES-256-GCM per record, 600k-round PBKDF2 passphrase or non-extractable device key, brute-force throttling, auto-lock, instant key rotation |
 | 🛡️ **Shield privacy center** | Privacy score with one-click fixes, per-app permissions, sensor & access audit log, live network transparency log, raw-ciphertext viewer |
 | 🪟 **Real window manager** | Drag, 8-way resize, magnetic edges, half & quarter snapping with previews, 4 workspaces, overview (Alt O), Alt-Tab switcher, session restore |
-| 🖥️ **Any screen** | One interface from phones to 8K and ultrawide: it scales itself to the monitor, re-flows when the window or monitor changes, and works with touch |
+| 🖥️ **Any monitor** | Made for computers, from small laptops to 8K and ultrawide: it scales itself to the monitor and re-flows when the window or monitor changes. Phones and tablets get a page that says so, with the link to send to a computer |
 | 🧭 **Real navigation** | Browser Back and Forward move through windows and pages; every app has an address (`#/settings/privacy`) that never contains file names or searches |
 | ✈️ **Works offline** | Installable; all apps run without a connection, and updates wait until you restart |
 | 🔎 **Spotlight** (Ctrl K) | Fuzzy search over apps, commands, file names *and decrypted file contents*, inline calculator, ask-Cortex fallback |

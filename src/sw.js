@@ -46,7 +46,8 @@ self.addEventListener('message', (e) => {
 });
 
 async function stored(url, req) {
-  const cache = await caches.open(CACHE).catch(() => null);
+  // Opening would create it: a copy that was removed (shell/desktopOnly.ts) must stay removed.
+  const cache = await caches.has(CACHE).then((kept) => (kept ? caches.open(CACHE) : null)).catch(() => null);
   const hit = await cache?.match(url);
   if (hit) return hit;
   const res = await fetch(req);

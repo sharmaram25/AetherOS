@@ -12,7 +12,7 @@ import { python } from '@codemirror/lang-python';
 import { oneDark } from '@codemirror/theme-one-dark';
 import {
   X, Play, PanelLeft, FolderOpen, FilePlus, Save, ChevronRight, ChevronDown, Folder, Eye, Terminal as TermIcon, Trash2, Package, Circle, RefreshCw,
-  Search, FolderPlus, Pencil, Square, Files as FilesIcon, WrapText, AArrowDown, AArrowUp, Maximize2,
+  Search, FolderPlus, Pencil, Square, Files as FilesIcon, WrapText, AArrowDown, AArrowUp,
 } from 'lucide-react';
 import type { AppProps } from '../kernel/registry';
 import { useVfs, vfs, type FsNode } from '../kernel/vfs';

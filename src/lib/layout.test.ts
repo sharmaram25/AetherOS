@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { dockLayout, fitDock, GAP, LINE } from './dock';
+import { dockLayout, fitDock, GAP, LINE, mostIcons } from './dock';
 import { moveIcons, placeIcons } from './grid';
-import { autoScale, clampScale, formOf, useDisplay } from './display';
+import { autoScale, clampScale, useDisplay } from './display';
 import { formatRoute, parseRoute, routeData } from './route';
 import { fitRect, reflow, setCloseGuard, useWindows, wm, workArea, zoneRect, type Rect } from '../kernel/windows';
 import { useSettings } from '../kernel/settings';
@@ -29,6 +29,9 @@ describe('dock', () => {
     const s = fitDock(shape.slots, 50, 200);
     expect(s * 5 + LINE + GAP * 5).toBeLessThanOrEqual(200);
     expect(fitDock(shape.slots, 50, 10)).toBe(24);
+    const n = mostIcons(300);
+    expect(n * 24 + (n - 1) * GAP).toBeLessThanOrEqual(300);
+    expect((n + 1) * 24 + n * GAP).toBeGreaterThan(300);
   });
 });
 
@@ -59,7 +62,6 @@ describe('any screen', () => {
     expect(autoScale(7680, 4320)).toBe(3);
     expect(autoScale(3440, 1440)).toBe(1); // ultrawide: more room, same size
     expect(autoScale(1024, 600)).toBe(0.85);
-    expect(autoScale(390, 844, true)).toBe(1);
     expect(autoScale(0, 0)).toBe(1);
   });
   it('turning a monitor on its side changes nothing about the size', () => {
@@ -68,9 +70,6 @@ describe('any screen', () => {
   it('never scales so far that nothing fits', () => {
     expect(clampScale(3, 800, 600)).toBeCloseTo(600 / 360, 3);
     expect(clampScale(0.1, 800, 600)).toBe(0.5);
-  });
-  it('tells phones, tablets and desktops apart, also sideways', () => {
-    expect([formOf(390, 844), formOf(844, 390), formOf(820, 1180), formOf(1440, 900), formOf(1180, 500)]).toEqual(['phone', 'tablet', 'tablet', 'desktop', 'desktop']);
   });
 });
 
@@ -96,7 +95,7 @@ describe('addresses', () => {
 });
 
 describe('windows', () => {
-  const screen = (w: number, h: number) => { useDisplay.setState({ w, h, scale: 1, form: formOf(w, h), touch: false }); wm.refit(); };
+  const screen = (w: number, h: number) => { useDisplay.setState({ w, h, scale: 1 }); wm.refit(); };
   const win = (id: string) => useWindows.getState().wins[id];
   const rect = ({ x, y, w, h }: Rect) => ({ x, y, w, h });
   beforeEach(() => { wm.closeAll(); screen(1440, 900); });
