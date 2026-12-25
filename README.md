@@ -4,7 +4,7 @@
 
 ### The private operating system that lives in a browser tab.
 
-Encrypted by default · local-first · zero telemetry · extensible with sandboxed apps
+Encrypted by default · on-device AI · local-first · zero telemetry · extensible with sandboxed apps
 
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=0B1020)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -16,7 +16,9 @@ Encrypted by default · local-first · zero telemetry · extensible with sandbox
 
 ---
 
-AetherOS turns any modern browser into a complete, private desktop. Every file, note, password, event and setting is **encrypted on-device with AES-256-GCM** before it touches storage. There are no accounts, no servers and no analytics — and a strict Content-Security-Policy makes it technically impossible for the OS or any app inside it to send your data anywhere.
+AetherOS turns any modern browser into a complete, private desktop. Every file, note, password and event is **encrypted on-device with AES-256-GCM** before it touches storage. There are no accounts, no servers and no analytics — and a strict Content-Security-Policy limits outside connections to the hosts that serve the optional AI models.
+
+Its assistant, Cortex, can run a language model (SmolLM2, Qwen, Llama or Phi) on your own GPU through WebGPU and [WebLLM](https://github.com/mlc-ai/web-llm). The model downloads once, and your prompts never leave the browser.
 
 It's designed to be the thing you'd actually trust with your life admin, and a platform others can build on.
 
