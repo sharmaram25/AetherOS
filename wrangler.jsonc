@@ -1,0 +1,11 @@
+{
+  // Cloudflare Workers, static files only: there is no server code.
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "aetheros",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    // Serve the app for every path, so /notes works as well as /#/notes.
+    "not_found_handling": "single-page-application"
+  }
+}
